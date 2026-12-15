@@ -206,20 +206,46 @@ async def test_dry_run_writes_nothing_to_db_or_audit(
     assert "DRY-RUN" in out and str(target.id) in out
 
 
-async def test_non_admin_actor_is_rejected(db_session: AsyncSession, capsys) -> None:
+async def test_non_admin_actor_is_rejected(
+    db_session: AsyncSession, tmp_path: Path, capsys
+) -> None:
+    """ทุก argument ถูกต้องหมด (audit-log จริง · target ผ่านทุกเงื่อนไข) — มีแค่ด่าน actor
+    ที่ล้มได้ · ข้อความต้องเป็นของด่าน actor ไม่ใช่ของด่าน --audit-log"""
     not_admin, target = await _a_target(db_session), await _a_target(db_session)
     before = await _house_row(db_session)
-    rc = await _run(db_session, _args(actor=not_admin, target_user=target, commit=True))
+    audit = tmp_path / "a.jsonl"
+
+    rc = await _run(
+        db_session,
+        _args(actor=not_admin, target_user=target, commit=True, audit_log=audit),
+    )
+
+    err = capsys.readouterr().err
     assert rc == 1
+    assert "ปฏิเสธ" in err and "--audit-log" not in err
+    assert not audit.exists()
     assert await _house_row(db_session) == before
 
 
-async def test_unknown_actor_is_rejected(db_session: AsyncSession) -> None:
+async def test_unknown_actor_is_rejected(
+    db_session: AsyncSession, tmp_path: Path, capsys
+) -> None:
     target = await _a_target(db_session)
+    before = await _house_row(db_session)
+    audit = tmp_path / "a.jsonl"
+
     rc = await _run(
-        db_session, _args(actor="ghost@example.test", target_user=target, commit=True)
+        db_session,
+        _args(
+            actor="ghost@example.test", target_user=target, commit=True, audit_log=audit
+        ),
     )
+
+    err = capsys.readouterr().err
     assert rc == 1
+    assert "ไม่พบบัญชีตามอีเมลที่ระบุใน --actor" in err and "ghost" not in err
+    assert not audit.exists()
+    assert await _house_row(db_session) == before
 
 
 def test_commit_without_audit_log_is_a_parser_error(monkeypatch) -> None:
@@ -394,8 +420,9 @@ async def test_each_bad_target_is_rejected_for_its_own_reason_without_any_write(
 ) -> None:
     actor = await _an_actor(db_session)
     bad = await _make_bad_target(db_session, case)
-    if bad.email is None:  # HOUSE_USER_ID — ใช้อีเมลสังเคราะห์ของ house เอง
-        pytest.skip("house user ไม่มีอีเมล")
+    # HOUSE_USER_ID ต้องมีอีเมลสังเคราะห์ (migration c2b8d4e0f135) — ถ้าหาย เคส AC-3
+    # ข้อนี้ต้องแดง ไม่ใช่ถูกข้ามเงียบ ๆ
+    assert bad.email is not None
     before = await _house_row(db_session)
     audit = tmp_path / "a.jsonl"
 
@@ -460,9 +487,7 @@ async def test_google_plus_another_provider_is_accepted_google_only_is_not_requi
     assert (await _house_row(db_session))["user_id"] == target.id
 
 
-async def test_missing_or_non_house_row_is_rejected(
-    db_session: AsyncSession, capsys
-) -> None:
+async def test_non_house_row_is_rejected(db_session: AsyncSession, capsys) -> None:
     actor, target = await _an_actor(db_session), await _a_target(db_session)
     await db_session.execute(
         text("UPDATE seller_profiles SET is_house_account = false WHERE id = :i"),
@@ -470,6 +495,24 @@ async def test_missing_or_non_house_row_is_rejected(
     )
     assert await _run(db_session, _args(actor=actor, target_user=target)) == 1
     assert "is_house_account" in capsys.readouterr().err
+
+
+async def test_missing_house_row_is_rejected(
+    db_session: AsyncSession, capsys, monkeypatch
+) -> None:
+    """แถว HOUSE_SELLER_ID หาย — ตัวแปรของ _problems ข้อแรก (ไม่ใช่ is_house_account)"""
+    actor, target = await _an_actor(db_session), await _a_target(db_session)
+    real_load = seller_ops._load_state
+
+    async def _no_house(session, email):
+        state = await real_load(session, email)
+        state["house"] = None
+        return state
+
+    monkeypatch.setattr(seller_ops, "_load_state", _no_house)
+    rc = await _run(db_session, _args(actor=actor, target_user=target))
+    err = capsys.readouterr().err
+    assert rc == 1 and "ไม่พบแถว HOUSE_SELLER_ID" in err
 
 
 # --------------------------------------------------------------------------
@@ -545,7 +588,7 @@ async def test_the_write_is_one_update_statement_and_one_commit(
 
 
 @pytest.mark.parametrize("bad", ["", "   ", "\t\n", "x" * 81, "ก" * 81])
-async def test_bad_display_name_is_rejected_before_any_db_read(
+async def test_bad_display_name_is_rejected_and_nothing_is_written(
     db_session: AsyncSession, bad: str, capsys
 ) -> None:
     actor, target = await _an_actor(db_session), await _a_target(db_session)
@@ -770,3 +813,146 @@ async def test_row_changed_between_dry_run_and_commit_is_refused(
     )
     assert rc == 1
     assert "เปลี่ยนไประหว่างรอบนี้" in capsys.readouterr().err
+
+
+async def test_committed_audit_failure_after_db_write_tells_operator_not_to_rerun(
+    db_session: AsyncSession, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """DB commit แล้วแต่เขียน 'committed' ไม่ได้ — exit 1 · แถวถูกเขียนจริง · มี intent ·
+    ไม่มี committed · ข้อความบอกว่าห้ามรันซ้ำ (ตัวฆ่า mutant `return 0`)"""
+    actor, target = await _an_actor(db_session), await _a_target(db_session)
+    audit = tmp_path / "a.jsonl"
+    real_append = seller_ops.append_audit_line
+
+    def _append(path, record):
+        if record["phase"] == "committed":
+            raise _audit.AuditWriteFailed("disk full")
+        real_append(path, record)
+
+    monkeypatch.setattr(seller_ops, "append_audit_line", _append)
+    rc = await _run(
+        db_session,
+        _args(actor=actor, target_user=target, commit=True, audit_log=audit),
+    )
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "เขียน DB สำเร็จแล้ว" in err and "ห้ามรันซ้ำ" in err and "@" not in err
+    assert [r["phase"] for r in _lines(audit)] == ["intent"]
+    row = await _house_row(db_session)
+    assert (row["user_id"], row["display_name"]) == (target.id, SHOP)
+
+
+# --------------------------------------------------------------------------
+# H-2 — plan-hash (ด่าน ④) ผูกกับแผนจริงทุกส่วน
+# --------------------------------------------------------------------------
+
+
+async def _dry_hash(session, capsys, **kw) -> str:
+    capsys.readouterr()
+    assert await _run(session, _args(**kw)) == 0
+    m = re.search(r"plan-hash : ([0-9a-f]{64})", capsys.readouterr().out)
+    assert m
+    return m.group(1)
+
+
+async def test_plan_hash_changes_with_each_part_of_the_plan(
+    db_session: AsyncSession, capsys
+) -> None:
+    """ตัวฆ่า digest คงที่ / ไม่มี target id / ไม่มี display_name / ไม่มี user_id_before /
+    ไม่มี display_name_before — แต่ละมิติต้องเปลี่ยน hash โดยที่มิติอื่นคงที่"""
+    actor = await _an_actor(db_session)
+    target, other = await _a_target(db_session), await _a_target(db_session)
+
+    base = await _dry_hash(db_session, capsys, actor=actor, target_user=target)
+    assert base == await _dry_hash(db_session, capsys, actor=actor, target_user=target)
+
+    other_target = await _dry_hash(db_session, capsys, actor=actor, target_user=other)
+    other_name = await _dry_hash(
+        db_session, capsys, actor=actor, target_user=target, display_name=SHOP_2
+    )
+
+    await db_session.execute(
+        text("UPDATE seller_profiles SET display_name = :n WHERE id = :i"),
+        {"n": "ชื่อเดิมอื่น", "i": HOUSE_SELLER_ID},
+    )
+    other_name_before = await _dry_hash(
+        db_session, capsys, actor=actor, target_user=target
+    )
+    await db_session.execute(
+        text("UPDATE seller_profiles SET user_id = :u WHERE id = :i"),
+        {"u": other.id, "i": HOUSE_SELLER_ID},
+    )
+    other_user_before = await _dry_hash(
+        db_session, capsys, actor=actor, target_user=target
+    )
+
+    hashes = [base, other_target, other_name, other_name_before, other_user_before]
+    assert len(set(hashes)) == len(hashes)
+
+
+@pytest.mark.parametrize("change", ["target", "name", "house_state"])
+async def test_production_commit_with_another_plans_hash_is_rejected(
+    db_session, monkeypatch, tmp_path, capsys, change: str
+) -> None:
+    admin, audit, backup_ref = await _production_env(db_session, monkeypatch, tmp_path)
+    target, other = await _a_target(db_session), await _a_target(db_session)
+    common = dict(
+        actor=admin, target_user=target, target="production",
+        audit_log=audit, backup_ref=str(backup_ref),
+    )  # fmt: skip
+    totp_state = audit.parent / "totp-last.json"
+
+    capsys.readouterr()
+    assert await _run(db_session, _args(**common)) == 0
+    hash_a = re.search(r"plan-hash : ([0-9a-f]{64})", capsys.readouterr().out).group(1)
+
+    if change == "target":
+        common["target_user"] = other
+    elif change == "name":
+        common["display_name"] = SHOP_2
+    else:
+        await db_session.execute(
+            text("UPDATE seller_profiles SET user_id = :u WHERE id = :i"),
+            {"u": other.id, "i": HOUSE_SELLER_ID},
+        )
+    before = await _house_row(db_session)
+
+    totp_state.unlink(missing_ok=True)
+    with pytest.raises(PrecheckError, match="plan-hash"):
+        await _run(db_session, _args(commit=True, plan_hash=hash_a, **common))
+    assert await _house_row(db_session) == before
+    assert not audit.exists()
+
+
+async def test_house_row_is_locked_before_it_is_updated(
+    db_session: AsyncSession, tmp_path: Path
+) -> None:
+    """M-1 — พิสูจน์ได้แค่ว่า SELECT ... FOR UPDATE อยู่ก่อน UPDATE บนแถวเดียวกัน ·
+    ไม่ได้พิสูจน์พฤติกรรมสองคอนเนกชันจริง (ดู known_gap ของงานนี้)"""
+    actor, target = await _an_actor(db_session), await _a_target(db_session)
+    statements: list[str] = []
+    conn = db_session.bind.sync_connection
+
+    def _spy(_conn, _cur, statement, *_a):
+        up = " ".join(statement.upper().split())
+        if "SELLER_PROFILES" in up and (
+            up.startswith("UPDATE") or up.endswith("FOR UPDATE")
+        ):
+            statements.append("UPDATE" if up.startswith("UPDATE") else "LOCK")
+
+    event.listen(conn, "before_cursor_execute", _spy)
+    try:
+        rc = await _run(
+            db_session,
+            _args(
+                actor=actor,
+                target_user=target,
+                commit=True,
+                audit_log=tmp_path / "a.jsonl",
+            ),
+        )
+    finally:
+        event.remove(conn, "before_cursor_execute", _spy)
+    assert rc == 0
+    assert statements == ["LOCK", "UPDATE"]

@@ -299,7 +299,8 @@ async def dispatch(
     except AuditWriteFailed as exc:
         print(
             f"🔴 เขียน DB สำเร็จแล้วแต่เขียน audit 'committed' ไม่สำเร็จ ({exc}) — "
-            "มีบรรทัด intent อยู่แล้ว",
+            "มีบรรทัด intent อยู่แล้ว · ห้ามรันซ้ำ (รันซ้ำเป็น no-op และไม่เพิ่ม "
+            "'committed') ให้บันทึกเหตุการณ์นี้ด้วยมือ",
             file=sys.stderr,
         )
         return 1
