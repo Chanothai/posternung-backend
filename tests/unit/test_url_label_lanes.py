@@ -55,6 +55,7 @@ LABEL_BIND_NAME = {
     "sold_entry": "target_label",
     "photo_entry": "target_label",
     "order_ops": "target_label",
+    "seller_ops": "target_label",
     "make_manual_sheet": "label",
     "make_correction_sheet": "label",
     "apply_suggestions": "target_label",
@@ -91,7 +92,12 @@ def test_every_module_that_produces_a_target_label_is_in_LABEL_LANES() -> None:
     """
     seed_dir = Path(_shared.__file__).parent
     orders_dir = seed_dir.parent / "orders"
-    candidates = sorted(seed_dir.glob("*.py")) + sorted(orders_dir.glob("*.py"))
+    sellers_dir = seed_dir.parent / "sellers"
+    candidates = (
+        sorted(seed_dir.glob("*.py"))
+        + sorted(orders_dir.glob("*.py"))
+        + sorted(sellers_dir.glob("*.py"))
+    )
 
     found = {p.stem for p in candidates if _calls_a_label_producing_function(p)}
     assert found == set(LABEL_IDS)
@@ -178,7 +184,7 @@ def test_label_bound_in_main_comes_only_from_a_label_producing_call(module) -> N
 
 
 # --------------------------------------------------------------------------
-# driver-error hardening (มติ 2 ของ GATE 1) — 10 lane ต้องมี except (PostgresError,
+# driver-error hardening (มติ 2 ของ GATE 1) — 10 lane (+ seller_ops · INF-47) ต้องมี except (PostgresError,
 # SQLAlchemyError) ครอบรอบจุดต่อ DB ใน main() และห้ามพิมพ์ตัว exception ดิบ
 # --------------------------------------------------------------------------
 
@@ -188,7 +194,10 @@ DRIVER_ERROR_LANES = TARGET_GUARD_LANES + (
     make_split_sheet_mod,
 )
 DRIVER_ERROR_IDS = tuple(m.__name__.rsplit(".", 1)[-1] for m in DRIVER_ERROR_LANES)
-assert len(DRIVER_ERROR_LANES) == 10, "มติ 2 ของ GATE 1 ระบุ 10 lane เป๊ะ"
+# ‹INF-47› 10 lane ของมติ 2 + `seller_ops` (อยู่ใน TARGET_GUARD_LANES) = 11
+assert (
+    len(DRIVER_ERROR_LANES) == 11
+), "10 lane ของมติ 2 ของ GATE 1 + seller_ops (INF-47)"
 
 
 def _driver_error_handlers_in(entry: ast.AST) -> list[ast.ExceptHandler]:

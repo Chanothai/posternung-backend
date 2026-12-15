@@ -70,7 +70,7 @@ attribution ไม่ใช่ authentication** ตัวยืนยันต�
 ‹แก้ 2026-09-21 · INF-44 A3-D1› `TARGETS` ย้ายไปประกาศที่ `scripts/_production_gate.py`
 และตอนนี้มี `"production"` — `order_ops.py` รับ `--target production` ผ่านชั้น argparse
 ได้เหมือนเส้นอื่น **แต่ `dispatch()` ปฏิเสธมันทันที** เพราะ `"order_ops"` ยังไม่อยู่ใน
-`PRODUCTION_LANES = {"manual", "correction"}` (A3-D4) — ถ้อยคำเดิมที่ว่า "ไม่มีอะไร
+`PRODUCTION_LANES = {"manual", "correction", "seller"}` (A3-D4 · A6-D1) — ถ้อยคำเดิมที่ว่า "ไม่มีอะไร
 ให้แก้ที่นี่" เป็นเท็จแล้ว: `dispatch()` ต้องเรียก `production_gate()` เอง (ดูโค้ดข้างล่าง)
 ไม่ใช่พึ่งด่าน `assert_target()` ตัวเดียวเหมือนก่อนหน้านี้ · การเปิดเส้นนี้จริง = เพิ่ม
 `"order_ops"` เข้า `PRODUCTION_LANES` บรรทัดเดียว พร้อม AC ของตัวเอง (`SCR-08` — OD-5)
