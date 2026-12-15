@@ -39,6 +39,7 @@ from pathlib import Path
 import pytest
 
 from scripts.orders import order_ops as order_ops_mod
+from scripts.sellers import seller_ops as seller_ops_mod
 from scripts.seed import _shared
 from scripts.seed import apply_suggestions as suggest_mod
 from scripts.seed import correction_entry as correction_mod
@@ -315,12 +316,16 @@ SEED_DIR = Path(_shared.__file__).resolve().parent
 # ของ `scripts/seed/` แต่กฎ "ตัวอย่างต้องก๊อปแล้วรันไม่ผ่าน" (BL-102) เป็นกฎเดียวที่ต้อง
 # ครอบทุก operator script ไม่ใช่แค่เส้นที่เขียน `posters`
 ORDERS_DIR = SEED_DIR.parent / "orders"
+SELLERS_DIR = SEED_DIR.parent / "sellers"
 # ทุกไฟล์ที่คนอ่านแล้วก๊อปคำสั่งไปรัน — สคริปต์ทุกตัวใน `scripts/seed/` + `scripts/orders/` + README
 DOC_SOURCES = (
     tuple(sorted(SEED_DIR.glob("*.py")))
     + (SEED_DIR / "README.md",)
     + tuple(sorted(ORDERS_DIR.glob("*.py")))
     + (ORDERS_DIR / "README.md",)
+    # ‹เพิ่ม INF-47 · A6-D3› `scripts/sellers/` — ตัวอย่างคำสั่งในไฟล์เหล่านี้ก็ต้องก๊อปแล้วรันไม่ผ่าน
+    + tuple(sorted(SELLERS_DIR.glob("*.py")))
+    + (SELLERS_DIR / "README.md",)
 )
 
 
@@ -720,6 +725,8 @@ TARGET_GUARD_LANES = (
     # `scripts/seed/` แต่เรียก `assert_target()` ตัวเดียวกัน — ด่านนี้ล็อก "สายไฟ"
     # ไม่ใช่ตำแหน่งไฟล์ ดู `test_every_script_that_offers_target_is_in_TARGET_GUARD_LANES`
     order_ops_mod,
+    # ‹เพิ่ม INF-47 · ADR-0015 A6-D3› `scripts/sellers/seller_ops.py` — lane "seller"
+    seller_ops_mod,
 )
 TARGET_GUARD_IDS = tuple(m.__name__.rsplit(".", 1)[-1] for m in TARGET_GUARD_LANES)
 
@@ -928,6 +935,7 @@ def test_every_script_that_offers_target_is_in_TARGET_GUARD_LANES() -> None:
     # ใน docstring ถูกนับเข้ามาผิด ๆ
     seed_dir = Path(_shared.__file__).parent
     orders_dir = seed_dir.parent / "orders"
+    sellers_dir = seed_dir.parent / "sellers"
 
     def _declares_target(path: Path) -> bool:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -942,6 +950,7 @@ def test_every_script_that_offers_target_is_in_TARGET_GUARD_LANES() -> None:
         return False
 
     candidates = sorted(seed_dir.glob("*.py")) + sorted(orders_dir.glob("*.py"))
+    candidates += sorted(sellers_dir.glob("*.py"))
     with_target = {p.stem for p in candidates if _declares_target(p)}
     # `apply_suggestions` มี `--target` เหมือนกันแต่เรียก `assert_target_database()`
     # (ชั้นแรกล้วน ๆ) เพราะเป็นเจ้าของด่านชั้นแรกเอง — ADR-0015 D8 เพิ่มชั้นที่สอง

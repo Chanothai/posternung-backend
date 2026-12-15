@@ -72,8 +72,9 @@ async def test_lane_not_in_production_lanes_is_rejected_before_touching_db(
         )
 
 
-def test_production_lanes_is_exactly_manual_and_correction() -> None:
-    assert gate.PRODUCTION_LANES == frozenset({"manual", "correction"})
+def test_production_lanes_is_exactly_manual_correction_and_seller() -> None:
+    """A3-D4 รายการปิด · A6-D1 (INF-47) เพิ่ม "seller" — ไม่มี order_ops/reference"""
+    assert gate.PRODUCTION_LANES == frozenset({"manual", "correction", "seller"})
 
 
 # --------------------------------------------------------------------------
