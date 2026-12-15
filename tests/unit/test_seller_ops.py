@@ -842,6 +842,12 @@ async def test_committed_audit_failure_after_db_write_tells_operator_not_to_reru
     err = capsys.readouterr().err
     assert rc == 1
     assert "เขียน DB สำเร็จแล้ว" in err and "ห้ามรันซ้ำ" in err and "@" not in err
+    # BL-186 L-1 — ข้อความที่คนเห็นตอนเกิดเหตุต้องชี้ไปขั้นตอนที่มีอยู่จริง
+    assert "scripts/sellers/README.md" in err
+    readme = (
+        Path(seller_ops.__file__).with_name("README.md").read_text(encoding="utf-8")
+    )
+    assert '### ถ้าขึ้น "เขียน DB สำเร็จแล้ว' in readme
     assert [r["phase"] for r in _lines(audit)] == ["intent"]
     row = await _house_row(db_session)
     assert (row["user_id"], row["display_name"]) == (target.id, SHOP)
@@ -895,7 +901,7 @@ async def test_plan_hash_changes_with_each_part_of_the_plan(
     assert len(set(hashes)) == len(hashes)
 
 
-@pytest.mark.parametrize("change", ["target", "name", "house_state"])
+@pytest.mark.parametrize("change", ["target", "name", "house_state", "name_before"])
 async def test_production_commit_with_another_plans_hash_is_rejected(
     db_session, monkeypatch, tmp_path, capsys, change: str
 ) -> None:
@@ -915,6 +921,12 @@ async def test_production_commit_with_another_plans_hash_is_rejected(
         common["target_user"] = other
     elif change == "name":
         common["display_name"] = SHOP_2
+    elif change == "name_before":
+        # BL-186 (ง) — ชื่อเดิมของแถว house เปลี่ยนระหว่าง dry-run กับ commit
+        await db_session.execute(
+            text("UPDATE seller_profiles SET display_name = :n WHERE id = :i"),
+            {"n": "ชื่อเดิมอื่น", "i": HOUSE_SELLER_ID},
+        )
     else:
         await db_session.execute(
             text("UPDATE seller_profiles SET user_id = :u WHERE id = :i"),
