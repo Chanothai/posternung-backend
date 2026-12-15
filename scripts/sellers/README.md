@@ -73,17 +73,23 @@ tail -2 /opt/posternung-ops/audit/seller.jsonl
 **ห้ามรันซ้ำ** (รันซ้ำเป็น no-op ไม่เติมบรรทัด `committed`) และ **ห้ามเขียนบรรทัด `committed`
 ลงไฟล์ `.jsonl` เอง** — audit ต้องเป็นสิ่งที่สคริปต์เขียนเท่านั้น
 
-1. ยืนยันว่าแถวเปลี่ยนจริง (อ่านอย่างเดียว):
+1. ยืนยันว่าแถวเปลี่ยนจริง — heredoc + read-only ตาม `scripts/seed/README.md` §7.3 ข้อ 6
+   (ห้ามฝัง SQL ใน `sh -c '…'` · `-i` ไม่ใช่ `-it`):
    ```bash
-   docker exec posternung-production-db sh -c \
-     'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
-      "SELECT id, user_id, display_name, updated_at FROM seller_profiles WHERE is_house_account"'
+   docker exec -i posternung-production-db sh -c \
+     'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -v ON_ERROR_STOP=1' <<'SQL'
+   SET default_transaction_read_only = on;
+   SELECT id, user_id, display_name, updated_at
+     FROM seller_profiles WHERE is_house_account;
+   SQL
    ```
-2. จดบรรทัด `intent` ล่าสุดของ `seller.jsonl` (`plan_hash` · `ran_at` · `user_id_after`) +
-   ผล query ข้อ 1 + ข้อความ error ที่ขึ้น ลงใน `known_gaps` ของ `INF-47` ใน
-   `posternung-workspace/docs/screens.yaml` — นั่นคือที่บันทึกเหตุการณ์ของ lane นี้
-   (`user_id` เท่านั้น ห้ามอีเมล)
-3. แก้สาเหตุที่เขียน audit ไม่ได้ (ดิสก์เต็ม · สิทธิ์ของ `/opt/posternung-ops/audit`) ก่อนรัน lane ใดอีก
+2. บันทึกเหตุการณ์ในไฟล์ของรอบนั้นใต้ `posternung-workspace/docs/status/lots/`
+   (ทรงเดียวกับ `lot1-production.md` — ตั้งชื่อเช่น `inf-47-seller-production.md`): บรรทัด `intent`
+   ล่าสุดของ `seller.jsonl` (`plan_hash` · `ran_at` · `user_id_after`) + ผล query ข้อ 1 +
+   ข้อความ error ที่ขึ้น · **`user_id` เท่านั้น ห้ามอีเมล**
+3. เพิ่ม `known_gaps` ของ `INF-47` ใน `posternung-workspace/docs/screens.yaml` หนึ่งบรรทัดที่ชี้ไปไฟล์ข้อ 2
+   — audit ไม่ครบคู่ = INF-47 ยังปิดเป็น `done` ไม่ได้
+4. แก้สาเหตุที่เขียน audit ไม่ได้ (ดิสก์เต็ม · สิทธิ์ของ `/opt/posternung-ops/audit`) ก่อนรัน lane ใดอีก
 
 ## dev / sit
 

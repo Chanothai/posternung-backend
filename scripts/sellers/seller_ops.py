@@ -300,7 +300,8 @@ async def dispatch(
         print(
             f"🔴 เขียน DB สำเร็จแล้วแต่เขียน audit 'committed' ไม่สำเร็จ ({exc}) — "
             "มีบรรทัด intent อยู่แล้ว · ห้ามรันซ้ำ (รันซ้ำเป็น no-op และไม่เพิ่ม "
-            "'committed') ให้บันทึกเหตุการณ์นี้ด้วยมือ",
+            "'committed') และห้ามเขียนบรรทัด 'committed' ลงไฟล์เอง · ขั้นตอนบันทึกเหตุการณ์: "
+            "scripts/sellers/README.md หัวข้อ \"ถ้าขึ้น 'เขียน DB สำเร็จแล้ว…'\"",
             file=sys.stderr,
         )
         return 1
