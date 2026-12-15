@@ -710,6 +710,10 @@ async def test_audit_record_has_exactly_the_agreed_keys_and_no_email(
         assert r["actor_user_id"] == str(actor.id)
         assert r["display_name_after"] == SHOP
         assert r["lane"] == "seller" and r["command"] == "repoint-house"
+        # INF-47 critic รอบ 2 M-3 — ล็อกค่า ไม่ใช่แค่ว่ามีคีย์
+        assert r["display_name_before"] == before["display_name"]
+        assert r["ran_at"] == NOW.isoformat()
+        assert r["target"] == "dev"
     assert "@" not in audit.read_text(encoding="utf-8")
     captured = capsys.readouterr()
     assert "@" not in captured.out + captured.err
