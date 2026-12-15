@@ -895,7 +895,7 @@ async def test_plan_hash_changes_with_each_part_of_the_plan(
     assert len(set(hashes)) == len(hashes)
 
 
-@pytest.mark.parametrize("change", ["target", "name", "house_state"])
+@pytest.mark.parametrize("change", ["target", "name", "house_state", "name_before"])
 async def test_production_commit_with_another_plans_hash_is_rejected(
     db_session, monkeypatch, tmp_path, capsys, change: str
 ) -> None:
@@ -915,6 +915,12 @@ async def test_production_commit_with_another_plans_hash_is_rejected(
         common["target_user"] = other
     elif change == "name":
         common["display_name"] = SHOP_2
+    elif change == "name_before":
+        # BL-186 (ง) — ชื่อเดิมของแถว house เปลี่ยนระหว่าง dry-run กับ commit
+        await db_session.execute(
+            text("UPDATE seller_profiles SET display_name = :n WHERE id = :i"),
+            {"n": "ชื่อเดิมอื่น", "i": HOUSE_SELLER_ID},
+        )
     else:
         await db_session.execute(
             text("UPDATE seller_profiles SET user_id = :u WHERE id = :i"),

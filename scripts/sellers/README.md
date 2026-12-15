@@ -23,7 +23,69 @@ python -m scripts.sellers.seller_ops repoint-house \
 
 ## production
 
-ขั้นตอนจริงบน production (pg_dump สดก่อน · dry-run แล้วจด plan-hash · commit ด้วย TOTP รอบใหม่)
-อยู่ที่ `scripts/seed/README.md` §7.2 — เส้นนี้ใช้ขั้นตอนเดียวกัน ต่างแค่คำสั่ง
-(`python -m scripts.sellers.seller_ops repoint-house`) และ `--backup-ref` เป็น dump ของตาราง `seller_profiles`
-· ถ้าขึ้น "เขียน DB สำเร็จแล้วแต่เขียน audit 'committed' ไม่สำเร็จ" **ห้ามรันซ้ำ** — บันทึกเหตุการณ์ด้วยมือ
+ด่าน ①–⑧ และ TOTP enroll เหมือนทุก lane — อ่าน `scripts/seed/README.md` §7 / §7.1 ·
+บล็อกข้างล่างคือคำสั่งของ lane นี้ที่ก๊อปได้ (‹BL-186 · เดิมชี้ไป §7.2 ซึ่งเป็นคำสั่งของ `poster_ops.py`
+และ dump `posters` ไม่ใช่ตารางที่ lane นี้เขียน›)
+
+**ก่อนเริ่ม:** ผู้ขายต้อง sign-in ด้วย Google บนแอป production อย่างน้อยหนึ่งครั้ง
+(ไม่งั้นไม่มีแถว user ให้ผูก — ขั้น 2 จะปฏิเสธว่า "ไม่พบบัญชี")
+
+รันบน production host (`ssh deploy@<prod-host>`) ในคอนเทนเนอร์เท่านั้น — DB ไม่ publish port:
+
+```bash
+# 1. backup ตารางที่ lane นี้เขียน — single-quoted ให้ตัวแปรขยายในคอนเทนเนอร์ db (เหตุผลที่ §7.2)
+docker exec posternung-production-db sh -c \
+  'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+   -t seller_profiles \
+   -f "/backups/$(date -u +%Y%m%dT%H%M%SZ)-seller.dump"'
+
+# 2. dry-run — กรอก TOTP รหัสที่ 1 · จด plan-hash ที่พิมพ์ออกมา
+# --audit-log ต้องมีแม้ dry-run (ด่าน ⑥ ตรวจ path) แต่ dry-run ไม่เขียนลงไฟล์ · ไม่ต้องมี --backup-ref
+docker exec -it posternung-production-app \
+  python -m scripts.sellers.seller_ops repoint-house \
+  --user-email <อีเมลผู้ขาย> --display-name "<ชื่อร้าน>" \
+  --actor <อีเมลแอดมิน google> --target production \
+  --audit-log /app/var/ops/audit/seller.jsonl
+
+# 3. commit — ค่า --user-email/--display-name ต้องเท่ากับขั้น 2 เป๊ะ (เป็นส่วนของแผนที่ hash ผูก)
+# 🔴 TOTP รหัสที่ 1 ถูกเผาแล้ว (กัน replay) — รอรหัส**ใหม่**จากแอปแล้วค่อยกรอก
+# 🔴 backup ต้องสด ≤ 60 นาที (ด่าน ⑦) — ถ้าเกิน ทำขั้น 1 ใหม่
+# แล้วพิมพ์ production ซ้ำที่ prompt ยืนยัน (ด่าน ⑤ · ไม่มี --yes)
+docker exec -it posternung-production-app \
+  python -m scripts.sellers.seller_ops repoint-house --commit \
+  --user-email <อีเมลผู้ขาย> --display-name "<ชื่อร้าน>" \
+  --actor <อีเมลแอดมิน google> --target production \
+  --plan-hash <จากขั้น 2> \
+  --backup-ref /app/var/ops/backups/<ไฟล์จากขั้น 1> \
+  --audit-log /app/var/ops/audit/seller.jsonl
+
+# 4. ตรวจ audit บน host — ต้องเห็นคู่ intent แล้ว committed ที่ plan_hash เดียวกัน
+tail -2 /opt/posternung-ops/audit/seller.jsonl
+
+# 5. รันขั้น 2 ซ้ำ (TOTP รหัสใหม่) — ต้องได้ "ไม่มีอะไรเปลี่ยน"
+```
+
+ขึ้น "plan-hash ไม่ตรง" ที่ขั้น 3 = มีอะไรเปลี่ยนระหว่างสองขั้น (ผู้ขาย · ชื่อร้าน · หรือสภาพแถว house
+เอง) → กลับไปขั้น 2 ใหม่ ห้ามเอา hash เก่ามาใช้
+
+### ถ้าขึ้น "เขียน DB สำเร็จแล้วแต่เขียน audit 'committed' ไม่สำเร็จ"
+
+**ห้ามรันซ้ำ** (รันซ้ำเป็น no-op ไม่เติมบรรทัด `committed`) และ **ห้ามเขียนบรรทัด `committed`
+ลงไฟล์ `.jsonl` เอง** — audit ต้องเป็นสิ่งที่สคริปต์เขียนเท่านั้น
+
+1. ยืนยันว่าแถวเปลี่ยนจริง (อ่านอย่างเดียว):
+   ```bash
+   docker exec posternung-production-db sh -c \
+     'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
+      "SELECT id, user_id, display_name, updated_at FROM seller_profiles WHERE is_house_account"'
+   ```
+2. จดบรรทัด `intent` ล่าสุดของ `seller.jsonl` (`plan_hash` · `ran_at` · `user_id_after`) +
+   ผล query ข้อ 1 + ข้อความ error ที่ขึ้น ลงใน `known_gaps` ของ `INF-47` ใน
+   `posternung-workspace/docs/screens.yaml` — นั่นคือที่บันทึกเหตุการณ์ของ lane นี้
+   (`user_id` เท่านั้น ห้ามอีเมล)
+3. แก้สาเหตุที่เขียน audit ไม่ได้ (ดิสก์เต็ม · สิทธิ์ของ `/opt/posternung-ops/audit`) ก่อนรัน lane ใดอีก
+
+## dev / sit
+
+เหมือนขั้น 2–3 แต่ `--target dev|sit` · ไม่ต้อง TOTP/plan-hash/backup-ref ·
+`--actor` ต้องเป็นแอดมิน (ไม่บังคับ google เท่านั้น) · `--commit` ยังต้องมี `--audit-log`
