@@ -579,8 +579,12 @@ async def test_commit_changes_exactly_one_users_row_and_exactly_is_admin(
     ]
 
 
+LOCK_SQL: list[str] = []
+
+
 async def _spy_users_statements(session: AsyncSession) -> tuple[list[str], object]:
     statements: list[str] = []
+    LOCK_SQL.clear()
     conn = session.bind.sync_connection
 
     def _spy(_conn, _cur, statement, *_a):
@@ -589,6 +593,7 @@ async def _spy_users_statements(session: AsyncSession) -> tuple[list[str], objec
             statements.append("UPDATE")
         elif "FROM USERS" in up and up.endswith("FOR UPDATE"):
             statements.append("LOCK")
+            LOCK_SQL.append(up)
 
     event.listen(conn, "before_cursor_execute", _spy)
     return statements, lambda: event.remove(conn, "before_cursor_execute", _spy)
@@ -626,6 +631,11 @@ async def test_admin_rows_are_locked_before_the_single_update_and_there_is_one_c
     assert rc == 0
     assert statements == ["LOCK", "UPDATE"]
     assert len(commits) == 1
+    # A2-D4 — lock ทุกแถวแอดมิน (กรองด้วย is_admin ไม่ใช่ id) เรียงตาม id (กัน deadlock)
+    (lock_sql,) = LOCK_SQL
+    assert "WHERE USERS.IS_ADMIN" in lock_sql
+    assert "USERS.ID =" not in lock_sql and "USERS.ID IN" not in lock_sql
+    assert "ORDER BY USERS.ID" in lock_sql
 
 
 async def test_the_admin_set_changing_after_the_plan_is_refused_under_the_lock(
@@ -750,6 +760,26 @@ async def test_rerun_after_a_real_revoke_is_a_noop_and_audit_stays_two_lines(
     assert MSG_NOOP in capsys.readouterr().out
     assert len(_lines(audit)) == 2
     assert not await _is_admin(db_session, subject)
+
+
+async def test_non_admin_subject_is_a_noop_even_when_no_google_only_admin_would_remain(
+    db_session: AsyncSession, tmp_path: Path, capsys
+) -> None:
+    """กฎ "ไม่เหลือ google-only" ตรวจหลัง no-op — ไม่มีอะไรจะถอนก็ไม่มีอะไรต้องกัน"""
+    actor = await _user(db_session, admin=True, providers=(G, P), label="actor")
+    plain = await _user(db_session, admin=False, label="plain")
+    before = await _tables(db_session)
+    audit = tmp_path / "a.jsonl"
+
+    rc = await _run(
+        db_session, _args(actor=actor, subject=plain, commit=True, audit_log=audit)
+    )
+
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert MSG_NOOP in captured.out and MSG_LAST_GOOGLE not in captured.err
+    assert not audit.exists()
+    assert await _tables(db_session) == before
 
 
 # --------------------------------------------------------------------------
@@ -930,11 +960,21 @@ def test_readme_production_block_has_the_steps_in_order_including_the_dump_delet
         "admin_ops revoke \\\n  --user-email",
         "admin_ops revoke --commit",
         "tail -2 /opt/posternung-ops/audit/admin.jsonl",
-        "check_admin_providers.py",
+        "check_admin_providers.py posternung-production-app",
         "rm /opt/posternung-ops/backups/",
     ]
     positions = [readme.index(m) for m in markers]
     assert positions == sorted(positions)
+    # สคริปต์นี้รันบน host และรับชื่อคอนเทนเนอร์เป็น argument — ห้ามห่อด้วย docker exec
+    # (image ไม่มี docker CLI · เดิมเขียนผิดทั้งสองข้อ)
+    (check_line,) = [
+        ln for ln in readme.splitlines() if "check_admin_providers.py " in ln
+        and not ln.lstrip().startswith("#")
+    ]  # fmt: skip
+    assert check_line.startswith("python3 ")
+    assert check_line.endswith("check_admin_providers.py posternung-production-app")
+    assert "docker exec" not in check_line
+    assert "ลบไฟล์ dump" in readme and "เลิกกลางคัน" in readme
     assert "ห้ามเขียนบรรทัด `committed`" in readme
     assert "docs/status/lots/" in readme and "INF-55" in readme
     assert "SET default_transaction_read_only = on;" in readme
