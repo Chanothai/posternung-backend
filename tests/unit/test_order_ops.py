@@ -152,7 +152,7 @@ def test_target_production_is_accepted_at_the_argparse_layer() -> None:
 async def test_production_target_is_rejected_by_the_gate_not_by_argparse(
     db_session: AsyncSession,
 ) -> None:
-    """A3-D4 — `"order_ops"` ยังไม่อยู่ใน `PRODUCTION_LANES` (`{"manual", "correction"}`)
+    """A3-D4 — `"order_ops"` ยังไม่อยู่ใน `PRODUCTION_LANES` (ดูเซตจริงที่ `PRODUCTION_LANES` ใน `scripts/_production_gate.py`)
     ⇒ `dispatch()` ต้องปฏิเสธที่ด่านที่ 0 ของ `production_gate()` **ก่อน** query actor
     ใด ๆ เลย (ไม่แตะ DB จริง — พิสูจน์ด้วยการไม่ setup user/admin ใด ๆ ในเทสนี้เลย)
     """

@@ -107,6 +107,36 @@ def _order_ops_argv(target: str) -> list[str]:
     ]
 
 
+def _seller_ops_argv(target: str) -> list[str]:
+    # ‹INF-47› repoint-house — ค่าเป็น placeholder @example.test ทั้งคู่
+    return [
+        "seller_ops.py",
+        "repoint-house",
+        "--user-email",
+        "seller@example.test",
+        "--display-name",
+        "ร้านทดสอบ",
+        "--actor",
+        "admin@example.test",
+        "--target",
+        target,
+    ]
+
+
+def _admin_ops_argv(target: str) -> list[str]:
+    # ‹INF-55› revoke — ค่าเป็น placeholder @example.test ทั้งคู่
+    return [
+        "admin_ops.py",
+        "revoke",
+        "--user-email",
+        "subject@example.test",
+        "--actor",
+        "admin@example.test",
+        "--target",
+        target,
+    ]
+
+
 LANE_ARGV = {
     "manual_entry": _manual_entry_argv,
     "correction_entry": _correction_entry_argv,
@@ -115,6 +145,8 @@ LANE_ARGV = {
     "sold_entry": _sold_entry_argv,
     "photo_entry": _photo_entry_argv,
     "order_ops": _order_ops_argv,
+    "seller_ops": _seller_ops_argv,
+    "admin_ops": _admin_ops_argv,
 }
 
 # closed-world — เส้นที่แปดในอนาคตที่ไม่มี spec ในนี้ต้องทำให้ import พังทันที
