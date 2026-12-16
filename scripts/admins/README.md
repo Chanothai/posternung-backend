@@ -62,7 +62,8 @@ tail -2 /opt/posternung-ops/audit/admin.jsonl
 
 # 5. ตรวจว่าแอดมินที่เหลือเข้าได้ทางเดียวคือ google (ADR-0031 A1) — รันบน **host** (ไม่ใช่ใน
 #    คอนเทนเนอร์: สคริปต์นี้เรียก `docker exec` เอง และ image ไม่มี docker CLI) · ใช้ stdlib ล้วน
-#    ไม่ต้องมี venv · ทรงเดียวกับ .github/scripts/deploy.sh ที่รัน check_container_migrations.py
+#    ไม่ต้องมี venv · ⚠️ ยังไม่มีใครยืนยันว่า production host มี python3 (deploy.sh รัน
+#    check_container_migrations.py บน CI runner ผ่าน docker context ไม่ใช่บน host) — ตรวจ `python3 --version` ก่อน
 #    · ต้อง exit 0 · <SCRIPTS_HOST_PATH> = ค่าของตัวแปรเดียวกันใน .env.production
 python3 <SCRIPTS_HOST_PATH>/check_admin_providers.py posternung-production-app
 
