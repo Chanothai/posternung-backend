@@ -16,8 +16,6 @@ python -m scripts.admins.admin_ops revoke \
 `--commit` ต้องมี `--audit-log`; production ต้องมี `--plan-hash` (จาก dry-run) + `--backup-ref`
 (`pg_dump -Fc` สด) ผ่าน `production_gate()` ①–⑧ ทั้งก้อน · ค่าอีเมลพิมพ์ตอนรันเท่านั้น ไม่อยู่ใน repo
 
-- ปฏิเสธ: ไม่พบบัญชี · `--actor` คือบัญชีเดียวกับที่จะถอน (ไม่มี flag ข้าม) · ถอนแล้วไม่เหลือแอดมินที่
-  provider = `{google}` พอดีสักแถว — บังคับทุก target
 - บัญชีที่ไม่ได้เป็นแอดมินอยู่แล้ว = "ไม่มีอะไรเปลี่ยน" exit 0 ไม่เขียน audit (รันซ้ำจึงเป็น no-op)
 - ไม่บันทึก/พิมพ์อีเมลที่ไหนเลย — ใช้ `user_id`
 - ถอนแล้วมีผลที่ request ถัดไปด้วย token เดิม (`require_admin` อ่านแถวจาก DB ทุกครั้ง)
@@ -27,7 +25,9 @@ python -m scripts.admins.admin_ops revoke \
 ด่าน ①–⑧ และ TOTP enroll เหมือนทุก lane — อ่าน `scripts/seed/README.md` §7 / §7.1 ·
 บล็อกข้างล่างคือคำสั่งของ lane นี้ที่ก๊อปได้
 
-รันบน production host (`ssh deploy@<prod-host>`) ในคอนเทนเนอร์เท่านั้น — DB ไม่ publish port:
+รันบน production host (`ssh deploy@<prod-host>`) — DB ไม่ publish port · **ขั้นที่รันในคอนเทนเนอร์**
+คือขั้น 1 (`docker exec` เข้า db) · 2 · 3 (`docker exec` เข้า app) · **ขั้นที่รันบน host ตรง ๆ** คือ
+4 · 5 · 6 (`tail` · `python3 check_admin_providers.py` · `rm`):
 
 ```bash
 # 1. backup ตาราง users (ด่าน ⑦) — single-quoted ให้ตัวแปรขยายในคอนเทนเนอร์ db
@@ -60,14 +60,20 @@ docker exec -it posternung-production-app \
 # 4. ตรวจ audit บน host — ต้องเห็นคู่ intent แล้ว committed ที่ plan_hash เดียวกัน
 tail -2 /opt/posternung-ops/audit/admin.jsonl
 
-# 5. ตรวจว่าแอดมินที่เหลือเข้าได้ทางเดียวคือ google (ADR-0031 A1)
-docker exec posternung-production-app python scripts/check_admin_providers.py
+# 5. ตรวจว่าแอดมินที่เหลือเข้าได้ทางเดียวคือ google (ADR-0031 A1) — รันบน **host** (ไม่ใช่ใน
+#    คอนเทนเนอร์: สคริปต์นี้เรียก `docker exec` เอง และ image ไม่มี docker CLI) · ใช้ stdlib ล้วน
+#    ไม่ต้องมี venv · ทรงเดียวกับ .github/scripts/deploy.sh ที่รัน check_container_migrations.py
+#    · ต้อง exit 0 · <SCRIPTS_HOST_PATH> = ค่าของตัวแปรเดียวกันใน .env.production
+python3 <SCRIPTS_HOST_PATH>/check_admin_providers.py posternung-production-app
 
 # 6. ลบไฟล์ dump ของขั้น 1 ทิ้งหลังตรวจขั้น 4–5 ผ่านแล้ว (PII · ADR-0015 A7-D7 · ไม่ใช่ backup ระยะยาว)
 rm /opt/posternung-ops/backups/<ไฟล์จากขั้น 1>
 
 # 7. รันขั้น 2 ซ้ำ (TOTP รหัสใหม่) — ต้องได้ "ไม่มีอะไรเปลี่ยน"
 ```
+
+🔴 **ถ้ารอบถูกปฏิเสธหรือเลิกกลางคัน (หลังทำขั้น 1 แล้ว) ต้องลบไฟล์ dump ของขั้น 1 ด้วย** —
+ไฟล์มี PII ของผู้ใช้ทุกคน ไม่ใช่เฉพาะตอนสำเร็จ (ADR-0015 A7-D7) · ทำขั้น 1 ใหม่เมื่อเริ่มรอบใหม่
 
 ขึ้น "plan-hash ไม่ตรง" ที่ขั้น 3 = มีอะไรเปลี่ยนระหว่างสองขั้น (บัญชีที่จะถอน · แอดมินคนอื่นถูกเพิ่ม/ถอน ·
 หรือ provider ของแอดมินคนใดเปลี่ยน) → กลับไปขั้น 2 ใหม่ ห้ามเอา hash เก่ามาใช้
