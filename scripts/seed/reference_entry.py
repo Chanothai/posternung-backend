@@ -699,7 +699,7 @@ def main() -> int:
         choices=TARGETS,
         default="dev",
         help="ปลายทาง — dev/sit เหมือนเดิม · production ยังไม่เปิดสำหรับเส้นนี้ "
-        "(ADR-0015 A3-D4 — PRODUCTION_LANES = manual/correction/seller ไม่มี reference) sit ต้องรัน"
+        "(ADR-0015 A3-D4 — `PRODUCTION_LANES` ใน scripts/_production_gate.py ไม่มี reference) sit ต้องรัน"
         f"ข้างในคอนเทนเนอร์ sit และ DATABASE_URL ต้องตรงกับ {SIT_ENV_FILE} เป๊ะ",
     )
     parser.add_argument(
