@@ -962,6 +962,11 @@ def _digest(state: dict) -> str:
     return gate.plan_digest(b"", repr(admin_ops._plan_of(state)))
 
 
+def test_plan_binds_lane_and_command() -> None:
+    """A7-D3 — ตัวฆ่า mutant ที่ตัด lane/command ออกจากแผน (hash ข้าม lane ใช้แทนกันได้)"""
+    assert admin_ops._plan_of(_state())[:2] == ("admin", "revoke")
+
+
 def test_plan_digest_changes_one_dimension_at_a_time() -> None:
     two = str(uuid.UUID(int=2))
     variants = {
