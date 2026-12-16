@@ -786,10 +786,10 @@ photos/3f2a8c91-…/  front.jpg  front-02.jpg  back.jpg  defect-01.jpg  defect-0
 
 ## 7. `--target production` — ด่าน 8 ข้อของ ADR-0015 Amendment 3 (INF-44)
 
-🔴 **เปิดแล้วเฉพาะ `manual_entry.py` · `correction_entry.py` · `scripts/sellers/seller_ops.py`**
-(`PRODUCTION_LANES` = `{"manual", "correction", "seller"}` ใน `scripts/_production_gate.py` ·
-lane `seller` เปิดโดย ADR-0015 Amendment 6 / INF-47 — คำสั่งของมันอยู่ที่ `scripts/sellers/README.md`
-ไม่ใช่ §7.2) — เส้นอื่นรับ `--target production` ผ่าน argparse
+🔴 **เปิดแล้วเฉพาะ `manual_entry.py` · `correction_entry.py` · `scripts/sellers/seller_ops.py` ·
+`scripts/admins/admin_ops.py`** (เซตจริงอ่านจาก `PRODUCTION_LANES` ใน `scripts/_production_gate.py` ·
+lane `seller` เปิดโดย ADR-0015 Amendment 6 / INF-47 — คำสั่งอยู่ที่ `scripts/sellers/README.md` · lane `admin`
+เปิดโดย ADR-0015 Amendment 7 / INF-55 — คำสั่งอยู่ที่ `scripts/admins/README.md` · ทั้งสองไม่ใช่ §7.2) — เส้นอื่นรับ `--target production` ผ่าน argparse
 ได้เหมือนเดิม แต่ถูกปฏิเสธทันทีที่ `run()` เรียก `production_gate()` เพราะชื่อเส้นไม่อยู่
 ใน `PRODUCTION_LANES` เปิดเส้นถัดไป = เพิ่มชื่อเข้าเซตนั้นบรรทัดเดียว **พร้อม AC ของ
 ตัวเอง** (`order_ops` → `SCR-08` · `reference`/`split`/`sold`/`photo` → เปิดทีละเส้น
