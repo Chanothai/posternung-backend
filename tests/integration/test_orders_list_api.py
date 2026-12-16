@@ -133,3 +133,22 @@ async def test_get_writes_nothing_even_when_the_payment_window_has_lapsed(
         ReservationStatus.active,
         OrderStatus.AWAITING_PAYMENT,
     )
+
+
+async def test_identity_query_params_cannot_widen_the_scope(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """L-1 — `buyer_id` / `user_id` ใน query ต้องถูกเมิน (OWASP API1/BOLA)"""
+    seller = await _a_seller(db_session)
+    me = await _a_user(db_session, "me")
+    other = await _a_user(db_session, "other")
+    mine = await _seed_order(db_session, seller, me)
+    theirs = await _seed_order(db_session, seller, other)
+
+    res = await client.get(
+        f"{URL}?buyer_id={other.id}&user_id={other.id}", headers=_auth(me)
+    )
+
+    assert res.status_code == 200, res.text
+    assert {i["id"] for i in res.json()["items"]} == {str(mine.id)}
+    assert str(theirs.id) not in res.text

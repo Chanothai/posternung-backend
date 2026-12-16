@@ -13,24 +13,29 @@ from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.media import build_media_url
 from app.models.enums import (
     OrderStatus,
     PaymentStatus,
     PosterCondition,
+    PosterImageKind,
     PosterStatus,
     ReservationStatus,
 )
 from app.models.order import Order
 from app.models.payment import Payment
-from app.models.poster import Poster
+from app.models.poster import Poster, PosterImage
 from app.models.reservation import Reservation
 from app.models.seller import SellerProfile
 from app.models.user import User
+from app.schemas import order as schema_order
 from app.services import order_service
+from tests.unit.test_order_service import NOW, _a_listing, _reserve_and_order
+from tests.unit.test_order_service import _a_seller as _a_seller_real
+from tests.unit.test_order_service_admin_lanes import _an_admin, _rejectable_order
 
 AT = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 BASE = datetime(2026, 11, 1, tzinfo=UTC)
-_seq = 0
 
 
 async def _a_user(session: AsyncSession, label: str) -> User:
@@ -67,8 +72,6 @@ async def _seed_order(
     **extra: object,
 ) -> Order:
     """`expires_at=None` = ออร์เดอร์ไม่มี `reservation_id`"""
-    global _seq
-    _seq += 1
     poster = Poster(
         seller_id=seller.id,
         approved_at=BASE,
@@ -155,26 +158,26 @@ async def test_newest_first_with_id_as_tiebreak_and_paging(
     o_new = await _seed_order(
         db_session, seller, me, created_at=BASE + timedelta(days=2)
     )
-    tie_a = await _seed_order(
-        db_session, seller, me, created_at=BASE + timedelta(days=1)
-    )
-    tie_b = await _seed_order(
-        db_session, seller, me, created_at=BASE + timedelta(days=1)
-    )
-    tied_desc = sorted([tie_a.id, tie_b.id], reverse=True)
+    # ห้าแถว created_at เท่ากันเป๊ะ — ถอด `Order.id.desc()` แล้วลำดับตรง id desc
+    # โดยบังเอิญได้แค่ 1/120 ต่อรอบ
+    tied = [
+        await _seed_order(db_session, seller, me, created_at=BASE + timedelta(days=1))
+        for _ in range(5)
+    ]
+    tied_desc = sorted((o.id for o in tied), reverse=True)
     expected = [o_new.id, *tied_desc, o_old.id]
 
     items, total = await _list(db_session, me)
     assert [i.id for i in items] == expected
-    assert total == 4
+    assert total == 7
 
-    page, total = await _list(db_session, me, limit=2, offset=1)
-    assert [i.id for i in page] == expected[1:3]
-    assert total == 4  # total ไม่ขึ้นกับ limit/offset
+    page, total = await _list(db_session, me, limit=3, offset=2)
+    assert [i.id for i in page] == expected[2:5]
+    assert total == 7  # total ไม่ขึ้นกับ limit/offset
 
     beyond, total = await _list(db_session, me, limit=2, offset=10)
     assert beyond == []
-    assert total == 4
+    assert total == 7
 
 
 async def test_overdue_boundary_is_inclusive_and_one_microsecond_earlier_is_not(
@@ -327,3 +330,151 @@ async def test_thumbnail_is_the_first_snapshot_image_or_none(
     assert by_id[with_imgs.id].item_thumbnail_url == "https://m.test/a.jpg"
     assert by_id[empty.id].item_thumbnail_url is None
     assert by_id[null.id].item_thumbnail_url is None
+
+
+async def test_latest_payment_ties_on_created_at_are_broken_by_id_desc(
+    db_session: AsyncSession,
+) -> None:
+    """แปดออร์เดอร์ × สอง payment `created_at` เท่ากัน สถานะต่างกัน — ผู้ชนะต้องเป็น
+    แถวที่ `id` มากกว่า · สลับลำดับ insert ครึ่งหนึ่งไม่ให้ลำดับกายภาพบังเอิญตรง"""
+    seller = await _a_seller(db_session)
+    me = await _a_user(db_session, "me")
+    admin = await _a_user(db_session, "admin")
+    expected: dict[uuid.UUID, str] = {}
+    for n in range(8):
+        order = await _seed_order(
+            db_session, seller, me, created_at=BASE + timedelta(days=n)
+        )
+        rows = [
+            Payment(
+                id=uuid.uuid4(),
+                order_id=order.id,
+                status=PaymentStatus.CLAIMED,
+                amount_expected=Decimal("4500.00"),
+                created_at=BASE,
+            ),
+            Payment(
+                id=uuid.uuid4(),
+                order_id=order.id,
+                status=PaymentStatus.REJECTED,
+                amount_expected=Decimal("4500.00"),
+                created_at=BASE,
+                rejection_reason="ยอดไม่ตรง",
+                verified_by=admin.id,
+            ),
+        ]
+        expected[order.id] = max(rows, key=lambda r: r.id).status.value
+        for row in rows if n % 2 else reversed(rows):
+            db_session.add(row)
+            await db_session.flush()
+
+    items, _ = await _list(db_session, me)
+
+    assert {i.id: i.payment_status.value for i in items} == expected
+    assert set(expected.values()) == {"CLAIMED", "REJECTED"}  # เทสไม่โมฆะ
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# เส้นเขียนจริงของ INF-41 / create_order() → ผู้อ่านของ GET /orders (M-2 · M-3)
+# ออร์เดอร์ในส่วนนี้ **ไม่ได้ seed ตรง** — ถ้าผู้เขียนเปลี่ยนสิ่งที่เขียน ผู้อ่านต้องแดง
+# ══════════════════════════════════════════════════════════════════════════
+
+
+async def test_a_rejected_payment_reads_back_as_cancelled_rejected_with_the_exact_reason(
+    db_session: AsyncSession,
+) -> None:
+    order, _ = await _rejectable_order(db_session)
+    admin = await _an_admin(db_session)
+    reason = "ยอดโอนไม่ตรงกับยอดสั่งซื้อ กรุณาจองและสั่งซื้อใหม่ผ่านแอป"
+
+    await order_service.reject_payment(
+        db_session, order.id, actor_user_id=admin.id, reason=reason, at=NOW
+    )
+    items, total = await order_service.list_my_orders(
+        db_session, order.buyer_id, limit=20, offset=0, at=NOW
+    )
+
+    assert total == 1
+    (item,) = items
+    assert item.id == order.id
+    assert item.status.value == "CANCELLED"
+    assert item.payment_status is not None
+    assert item.payment_status.value == "REJECTED"
+    assert item.cancellation_reason == reason
+    assert item.is_payment_overdue is False
+
+
+async def test_a_verified_payment_reads_back_as_awaiting_shipment_verified(
+    db_session: AsyncSession,
+) -> None:
+    order, _ = await _rejectable_order(db_session)
+    admin = await _an_admin(db_session)
+
+    await order_service.verify_payment(
+        db_session,
+        order.id,
+        actor_user_id=admin.id,
+        bank_statement_checked=True,
+        at=NOW,
+    )
+    (item,), _ = await order_service.list_my_orders(
+        db_session, order.buyer_id, limit=20, offset=0, at=NOW
+    )
+
+    assert item.status.value == "AWAITING_SHIPMENT"
+    assert item.payment_status is not None
+    assert item.payment_status.value == "VERIFIED"
+    assert item.cancellation_reason is None
+
+
+async def test_a_claimed_payment_under_review_reads_back_as_review_claimed(
+    db_session: AsyncSession,
+) -> None:
+    order, _ = await _rejectable_order(db_session)  # PAYMENT_REVIEW + CLAIMED
+
+    (item,), _ = await order_service.list_my_orders(
+        db_session, order.buyer_id, limit=20, offset=0, at=NOW
+    )
+
+    assert item.status.value == "PAYMENT_REVIEW"
+    assert item.payment_status is not None
+    assert item.payment_status.value == "CLAIMED"
+    assert item.cancellation_reason is None
+
+
+def test_schema_enums_carry_exactly_the_model_enum_values() -> None:
+    """ผูก `schemas.order` กับ `models.enums` — schema ตัดค่าไปหนึ่งตัวแล้วเทสนี้แดง
+    ก่อนที่ผู้ซื้อจะเจอ 500 ตอนอ่านออร์เดอร์ที่อยู่สถานะนั้น"""
+    assert {m.value for m in schema_order.PaymentStatus} == {
+        m.value for m in PaymentStatus
+    }
+    assert {m.value for m in schema_order.OrderStatus} == {m.value for m in OrderStatus}
+
+
+async def test_the_snapshot_create_order_writes_is_the_one_the_list_reads(
+    db_session: AsyncSession,
+) -> None:
+    seller = await _a_seller_real(db_session)
+    poster = await _a_listing(db_session, seller)
+    keys = [f"posters/public/{poster.id}/{n}.jpg" for n in range(2)]
+    for n, key in enumerate(keys):
+        db_session.add(
+            PosterImage(
+                poster_id=poster.id,
+                storage_key=key,
+                kind=PosterImageKind.FRONT,
+                is_primary=n == 0,
+                sort_order=n,
+            )
+        )
+    await db_session.flush()
+    buyer = await _a_user(db_session, "buyer")
+
+    order = await _reserve_and_order(db_session, poster, buyer)
+    (item,), _ = await order_service.list_my_orders(
+        db_session, buyer.id, limit=20, offset=0, at=NOW
+    )
+
+    assert item.id == order.id
+    assert item.item_thumbnail_url == build_media_url(keys[0])
+    assert item.item_thumbnail_url is not None
