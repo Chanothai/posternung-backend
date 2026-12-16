@@ -100,7 +100,7 @@ from app.repositories import (
     reservation_repository,
     seller_repository,
 )
-from app.schemas.order import ShippingAddressInput
+from app.schemas.order import OrderListItem, ShippingAddressInput
 from app.services import poster_service
 
 logger = logging.getLogger(__name__)
@@ -921,3 +921,64 @@ async def complete_order(
     order.delivered_confirmed_by = DeliveryConfirmActor.ADMIN
     await session.flush()
     return order
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# อ่านอย่างเดียว — `GET /orders` (SCR-09 · ADR-0035 Amendment 7)
+# ══════════════════════════════════════════════════════════════════════════
+
+
+def _first_image_url(snapshot: object) -> str | None:
+    """รูปแรกของ snapshot `orders.item_image_urls` (`{"urls": [...]}`) หรือ None"""
+    urls = snapshot.get("urls") if isinstance(snapshot, dict) else None
+    if isinstance(urls, list) and urls and isinstance(urls[0], str):
+        return urls[0]
+    return None
+
+
+async def list_my_orders(
+    session: AsyncSession,
+    buyer_id: uuid.UUID,
+    *,
+    limit: int,
+    offset: int,
+    at: datetime,
+) -> tuple[list[OrderListItem], int]:
+    """ออร์เดอร์ของผู้ซื้อคนเดียว (ใหม่สุดก่อน) + total — ADR-0035 A7-D1/D3
+
+    🔴 **อ่านอย่างเดียวโดยเด็ดขาด** — ไม่ล็อก · ไม่เรียก `release_due_reservations()` ·
+    ไม่เขียนสถานะใด ๆ · "หมดเวลาชำระ" เป็นค่าคำนวณ `is_payment_overdue` ตอนตอบเท่านั้น
+    (ออร์เดอร์ยังไม่ถูกยกเลิกและของยังไม่ถูกปล่อย — BL-193) · `at` มาจากนาฬิกา server
+    ของผู้เรียก ไม่ใช่ของ client (security-baseline §4)
+    """
+    rows, total = await order_repository.list_for_buyer(
+        session, buyer_id, limit=limit, offset=offset
+    )
+    items: list[OrderListItem] = []
+    for order, due_at, payment_status in rows:
+        # ขอบ `<=` ตรงกับ `create_order()` (`reservation.expires_at <= at` = หมดแล้ว)
+        overdue = (
+            order.status == OrderStatus.AWAITING_PAYMENT
+            and due_at is not None
+            and due_at <= at
+        )
+        items.append(
+            OrderListItem(
+                id=order.id,
+                order_no=order.order_no,
+                poster_id=order.poster_id,
+                status=order.status.value,
+                total_amount=order.total_amount,
+                item_title=order.item_title,
+                item_thumbnail_url=_first_image_url(order.item_image_urls),
+                created_at=order.created_at,
+                payment_due_at=due_at,
+                is_payment_overdue=overdue,
+                payment_status=payment_status.value if payment_status else None,
+                cancellation_reason=order.cancellation_reason,
+                carrier=order.carrier,
+                tracking_no=order.tracking_no,
+                shipped_at=order.shipped_at,
+            )
+        )
+    return items, total

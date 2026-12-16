@@ -427,15 +427,20 @@
         "summary": "Create Order",
         "description": "ADR-0037 D1 — ที่อยู่เดินทาง inline มากับคำขอนี้ ไม่รับยอดเงินจาก client เลย\nสักฟิลด์ (item_price/shipping_fee มาจาก listing · total_amount คำนวณฝั่ง server).",
         "operationId": "create_order_api_v1_orders_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/OrderCreateRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -458,12 +463,67 @@
               }
             }
           }
-        },
+        }
+      },
+      "get": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "List My Orders",
+        "description": "ADR-0035 A7-D1 — คืนเฉพาะออร์เดอร์ของผู้ถือ token (ไม่มีพารามิเตอร์ระบุผู้ใช้) ·\nอ่านอย่างเดียว ไม่ commit.",
+        "operationId": "list_my_orders_api_v1_orders_get",
         "security": [
           {
             "HTTPBearer": []
           }
-        ]
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedOrderList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/health": {
@@ -596,6 +656,147 @@
         ],
         "title": "OrderCreateRequest"
       },
+      "OrderListItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "order_no": {
+            "type": "string",
+            "maxLength": 20,
+            "title": "Order No"
+          },
+          "poster_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Poster Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
+          },
+          "total_amount": {
+            "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Total Amount"
+          },
+          "item_title": {
+            "type": "string",
+            "maxLength": 255,
+            "title": "Item Title"
+          },
+          "item_thumbnail_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item Thumbnail Url"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "payment_due_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Due At"
+          },
+          "is_payment_overdue": {
+            "type": "boolean",
+            "title": "Is Payment Overdue"
+          },
+          "payment_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PaymentStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cancellation_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancellation Reason"
+          },
+          "carrier": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Carrier"
+          },
+          "tracking_no": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tracking No"
+          },
+          "shipped_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shipped At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "order_no",
+          "poster_id",
+          "status",
+          "total_amount",
+          "item_title",
+          "item_thumbnail_url",
+          "created_at",
+          "payment_due_at",
+          "is_payment_overdue",
+          "payment_status",
+          "cancellation_reason",
+          "carrier",
+          "tracking_no",
+          "shipped_at"
+        ],
+        "title": "OrderListItem",
+        "description": "แถวหนึ่งของ `GET /orders` (SCR-09 · ADR-0035 A7)\n\n🔴 ไม่มีที่อยู่ · commission · payout · ผู้ตัดสินสลิป โดยตั้งใจ (ADR-0020 D5 ชั้น ก)\nห้ามเพิ่มฟิลด์เข้ามาที่นี่ — มีเทส closed-world ของ key ทั้งชุดล็อกไว้\nทุกฟิลด์ required (บางตัว nullable) ตรงกับ contract"
+      },
       "OrderResponse": {
         "properties": {
           "id": {
@@ -671,6 +872,37 @@
         ],
         "title": "OrderStatus"
       },
+      "PaginatedOrderList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OrderListItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "PaginatedOrderList"
+      },
       "PaginatedPosterList": {
         "properties": {
           "items": {
@@ -701,6 +933,16 @@
           "offset"
         ],
         "title": "PaginatedPosterList"
+      },
+      "PaymentStatus": {
+        "type": "string",
+        "enum": [
+          "AWAITING",
+          "CLAIMED",
+          "VERIFIED",
+          "REJECTED"
+        ],
+        "title": "PaymentStatus"
       },
       "PosterCondition": {
         "type": "string",
