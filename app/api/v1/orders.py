@@ -7,7 +7,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
@@ -15,7 +15,12 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.limiter import limiter, reserve_rate_limit_key
 from app.models.user import User
-from app.schemas.order import OrderCreateRequest, OrderResponse, ReservationResponse
+from app.schemas.order import (
+    OrderCreateRequest,
+    OrderResponse,
+    PaginatedOrderList,
+    ReservationResponse,
+)
 from app.services import order_service
 
 router = APIRouter(tags=["Orders"])
@@ -96,3 +101,22 @@ async def create_order(
     )
     await session.commit()
     return order
+
+
+@router.get("/orders", response_model=PaginatedOrderList)
+async def list_my_orders(
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> PaginatedOrderList:
+    """ADR-0035 A7-D1 — คืนเฉพาะออร์เดอร์ของผู้ถือ token (ไม่มีพารามิเตอร์ระบุผู้ใช้) ·
+    อ่านอย่างเดียว ไม่ commit."""
+    items, total = await order_service.list_my_orders(
+        session,
+        current_user.id,
+        limit=limit,
+        offset=offset,
+        at=datetime.now(UTC),
+    )
+    return PaginatedOrderList(items=items, total=total, limit=limit, offset=offset)

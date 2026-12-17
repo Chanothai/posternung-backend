@@ -219,6 +219,29 @@ def test_reject_payment_with_a_blank_reason_is_refused(monkeypatch, capsys) -> N
     assert "--reason" in capsys.readouterr().err
 
 
+def test_reject_payment_help_says_the_buyer_reads_the_reason(
+    monkeypatch, capsys
+) -> None:
+    """ADR-0035 A7-D2 — `--reason` คือข้อความที่ผู้ซื้ออ่านตรงตัว · help ต้องไม่สั่ง
+    ให้แอดมินสรุปผลการติดต่อลงช่องนี้อีก"""
+    monkeypatch.setattr(sys, "argv", ["order_ops.py", "reject-payment", "--help"])
+    with pytest.raises(SystemExit) as exc:
+        order_ops.main()
+    assert exc.value.code == 0
+    text = " ".join(capsys.readouterr().out.split())
+    assert "ผู้ซื้อเห็นข้อความนี้ตรงตัว" in text
+    assert "ห้ามใส่บันทึกภายใน" in text
+    assert "แล้วสรุปผลไว้ที่นี่" not in text
+
+
+def test_operator_docs_never_tell_admins_to_log_the_contact_outcome_in_reason() -> None:
+    root = Path(order_ops.__file__).parent
+    for name in ("README.md", "order_ops.py"):
+        body = (root / name).read_text(encoding="utf-8")
+        assert "บันทึกผลการติดต่อลง `--reason`" not in body, name
+        assert "สรุปผลที่ติดต่อผู้ซื้อแล้ว" not in body, name
+
+
 # --------------------------------------------------------------------------
 # ด่าน CLI ของอีกสองเส้น (Low-5 — ก่อนหน้านี้มีแค่ --reason ที่มีเทส)
 # --------------------------------------------------------------------------

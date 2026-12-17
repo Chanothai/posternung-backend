@@ -59,6 +59,7 @@
 |---|---|---|---|
 | POST | `/listings/{poster_id}/reserve` (ไม่มี request body) | `201` ReservationResponse (แถวใหม่) · **`200` ReservationResponse (แถว active เดิมของผู้เรียกเอง — idempotent ต่อ (buyer, poster) · ไม่ต่อ TTL · ADR-0037 A5-D1)** | `401` UNAUTHORIZED · `403` BUYER_IS_SELLER · `404` POSTER_NOT_FOUND · **`409` POSTER_NOT_AVAILABLE / BUYER_HAS_LIVE_ORDER / POSTER_ALREADY_RESERVED / RESERVATION_LIMIT_EXCEEDED** · `429` RESERVE_RATE_LIMITED |
 | POST | `/orders` (`reservation_id` · `shipping_address` 7 ฟิลด์ inline — ไม่มีสมุดที่อยู่) | `201` OrderResponse | `401` UNAUTHORIZED · `403` BUYER_IS_SELLER · `404` RESERVATION_NOT_FOUND · **`409` RESERVATION_NOT_ACTIVE / POSTER_NOT_AVAILABLE** · `422` VALIDATION_ERROR |
+| GET | `/orders?limit=&offset=` (limit 1–100 default 20 · offset ≥0) — ออร์เดอร์ของผู้เรียกเองเท่านั้น ใหม่สุดก่อน · **อ่านอย่างเดียว** ไม่ปล่อยของที่หมดเวลา (`is_payment_overdue` เป็นค่าคำนวณ — ADR-0035 A7) | `200` PaginatedOrderList (`items` 15 ฟิลด์ · ไม่มีที่อยู่/commission/payout) | `401` UNAUTHORIZED · `422` VALIDATION_ERROR |
 
 ---
 
