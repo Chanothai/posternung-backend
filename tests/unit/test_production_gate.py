@@ -72,12 +72,17 @@ async def test_lane_not_in_production_lanes_is_rejected_before_touching_db(
         )
 
 
-def test_production_lanes_is_exactly_manual_correction_seller_and_admin() -> None:
-    """A3-D4 รายการปิด · A6-D1 (INF-47) เพิ่ม "seller" · A7-D1 (INF-55) เพิ่ม "admin" —
-    ไม่มี order_ops/reference"""
+def test_production_lanes_is_exactly_six_names_and_still_excludes_seed() -> None:
+    """A3-D4 รายการปิด · A6-D1 (INF-47) เพิ่ม "seller" · A7-D1 (INF-55) เพิ่ม "admin" ·
+    A8-D1 (INF-52) เพิ่ม "split" และ "create" — **6 ชื่อ** · ไม่มี order_ops/reference/
+    sold/photo และ **"seed" (เส้นที่ 1) ไม่เปิด** (A8 Alternatives ข้อ 1)
+
+    เดิมชื่อ `test_production_lanes_is_exactly_manual_correction_seller_and_admin`
+    (เซตสี่ชื่อ) — เปลี่ยนชื่อและเซตตาม A8-D1 ไม่ลบ"""
     assert gate.PRODUCTION_LANES == frozenset(
-        {"manual", "correction", "seller", "admin"}
+        {"manual", "correction", "seller", "admin", "split", "create"}
     )
+    assert "seed" not in gate.PRODUCTION_LANES
 
 
 # --------------------------------------------------------------------------
@@ -938,3 +943,51 @@ def test_audit_record_values_never_look_like_an_email() -> None:
     )
     for value in record.values():
         assert "@" not in str(value)
+
+
+# --------------------------------------------------------------------------
+# read_audit_lines (INF-52 · ADR-0015 A8-D7) — ทางอ่านย้อนของ audit log
+# --------------------------------------------------------------------------
+
+
+def test_read_audit_lines_returns_records_in_order_and_skips_blank_lines(
+    tmp_path: Path,
+) -> None:
+    from scripts import _audit
+
+    path = tmp_path / "a.jsonl"
+    path.write_text('{"phase": "intent"}\n\n{"phase": "committed"}\n', encoding="utf-8")
+    assert [r["phase"] for r in _audit.read_audit_lines(path)] == [
+        "intent",
+        "committed",
+    ]
+
+
+def test_read_audit_lines_on_a_missing_file_is_empty_not_an_error(
+    tmp_path: Path,
+) -> None:
+    from scripts import _audit
+
+    assert _audit.read_audit_lines(tmp_path / "none.jsonl") == []
+
+
+@pytest.mark.parametrize("bad", ["not json", "[1, 2]", '"str"', '{"a": 1'])
+def test_read_audit_lines_refuses_a_corrupt_or_non_object_line(
+    tmp_path: Path, bad: str
+) -> None:
+    from scripts import _audit
+
+    path = tmp_path / "a.jsonl"
+    path.write_text('{"phase": "intent"}\n' + bad + "\n", encoding="utf-8")
+    with pytest.raises(_audit.AuditReadFailed):
+        _audit.read_audit_lines(path)
+
+
+def test_read_audit_lines_does_not_modify_the_file(tmp_path: Path) -> None:
+    from scripts import _audit
+
+    path = tmp_path / "a.jsonl"
+    path.write_text('{"phase": "intent"}\n', encoding="utf-8")
+    before = path.read_bytes()
+    _audit.read_audit_lines(path)
+    assert path.read_bytes() == before

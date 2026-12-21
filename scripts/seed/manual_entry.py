@@ -530,7 +530,9 @@ class ManualRow:
     lineno: int
 
 
-def read_manual_sheet(path: Path) -> list[dict[str, str]]:
+def read_manual_sheet(
+    path: Path, *, source_text: str | None = None
+) -> list[dict[str, str]]:
     if not path.is_file():
         raise PrecheckError(
             f"ไม่พบใบงาน {path}\n"
@@ -543,6 +545,7 @@ def read_manual_sheet(path: Path) -> list[dict[str, str]]:
         sheet_columns=MANUAL_SHEET_COLUMNS,
         maker_script="make_manual_sheet.py",
         free_text_columns=("note",),
+        source_text=source_text,
     )
 
 
@@ -609,7 +612,26 @@ def load_count_actual_by_poster(path: Path) -> dict[uuid.UUID, int | None]:
     ปฏิบัติกับค่าที่ผิดรูปแบบเหมือน "ยังไม่นับ" (`None`) แทนที่จะ raise ทั้งไฟล์ —
     fail-closed แบบเดียวกับค่าว่าง ไม่ใช่ fail-open
     """
-    raw_rows = read_manual_sheet(path)  # raise PrecheckError ถ้าไม่พบไฟล์
+    return _counts_from_rows(read_manual_sheet(path), path)  # raise ถ้าไม่พบไฟล์
+
+
+def load_count_actual_with_bytes(
+    path: Path,
+) -> tuple[dict[uuid.UUID, int | None], bytes]:
+    """เหมือน `load_count_actual_by_poster()` แต่อ่านไฟล์ **ครั้งเดียว** แล้วคืนไบต์ที่ใช้
+    พาร์สมาด้วย — ให้ผู้เรียกผูกไบต์เดียวกันเข้า plan-hash (ADR-0015 A8-D4) แทนการอ่านซ้ำที่
+    อาจเห็นไฟล์คนละเวอร์ชัน (ไฟล์ถูกแก้ระหว่าง dry-run) ระหว่างสิ่งที่ตรวจกับสิ่งที่ผูก hash
+    """
+    if not path.is_file():
+        read_manual_sheet(path)  # raise PrecheckError ข้อความเดียวกับทุกทาง
+    data = path.read_bytes()
+    rows = read_manual_sheet(path, source_text=data.decode("utf-8-sig"))
+    return _counts_from_rows(rows, path), data
+
+
+def _counts_from_rows(
+    raw_rows: list[dict[str, str]], path: Path
+) -> dict[uuid.UUID, int | None]:
     if raw_rows and "count_actual" not in raw_rows[0]:
         raise PrecheckError(
             f"{path} ไม่มีคอลัมน์ count_actual ใน header\n"
