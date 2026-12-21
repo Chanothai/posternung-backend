@@ -18,7 +18,9 @@ CSV ที่มี field เกิน header) · ค่าที่แต่ล
 
 from __future__ import annotations
 
+import contextlib
 import csv
+import io
 import re
 from collections.abc import Sequence
 from datetime import datetime, timedelta
@@ -141,6 +143,7 @@ def read_sheet_rows(
     sheet_columns: Sequence[str],
     maker_script: str,
     free_text_columns: Sequence[str],
+    source_text: str | None = None,
 ) -> list[dict[str, str]]:
     """อ่านใบงานทั้งไฟล์ → list ของ dict ที่ตัดช่องว่างหัวท้ายของทุกช่องแล้ว
 
@@ -162,7 +165,14 @@ def read_sheet_rows(
     `path` ต้องมีอยู่จริงแล้ว — ข้อความ "ไม่พบใบงาน" เป็นของแต่ละเส้น เพราะแต่ละเส้น
     บอกคนละคำสั่งในการสร้างใบงานขึ้นมาใหม่
     """
-    with path.open(newline="", encoding="utf-8-sig") as fh:
+    # `source_text` (INF-52 A8-D4) — ผู้เรียกที่อ่านไบต์ของไฟล์ไปแล้วหนึ่งครั้ง (เพื่อผูกเข้า
+    # plan-hash) ส่งข้อความที่ถอดรหัสแล้วมาให้พาร์สจากชุดเดียวกัน ไม่เปิดไฟล์ซ้ำ
+    opener = (
+        contextlib.nullcontext(io.StringIO(source_text, newline=""))
+        if source_text is not None
+        else path.open(newline="", encoding="utf-8-sig")
+    )
+    with opener as fh:
         reader = csv.DictReader(fh, restkey=EXTRA_FIELDS_KEY)
         header = list(reader.fieldnames or [])
         missing = [c for c in required_columns if c not in header]

@@ -674,3 +674,149 @@ def test_main_declares_no_reviewed_by_flag() -> None:
     }
     assert "--reviewed-by" not in flags
     assert {"--commit", "--file", "--target", "--reviewed-at", "--actor"} <= flags
+
+
+# --------------------------------------------------------------------------
+# INF-52 รอบ 2 — M-3 · M-4 · L-1
+# --------------------------------------------------------------------------
+
+from app.models.enums import OAuthProvider  # noqa: E402
+from app.models.user import OAuthIdentity, User  # noqa: E402
+from scripts import _production_gate as gate  # noqa: E402
+
+
+async def test_m3_a_dry_run_with_a_wrong_totp_is_refused_before_any_plan_hash(
+    db_session: AsyncSession, monkeypatch, tmp_path, capsys
+) -> None:
+    admin, audit, backup_ref = await _prod_env(db_session, monkeypatch, tmp_path)
+    monkeypatch.setattr(gate.getpass, "getpass", lambda prompt="": "000000")
+    capsys.readouterr()
+
+    with pytest.raises(PrecheckError):
+        await mod.run(_prod(tmp_path, audit, backup_ref), LABEL, now=NOW)
+
+    assert not re.search(r"[0-9a-f]{64}", capsys.readouterr().out)
+
+
+async def test_m3_a_dry_run_by_a_non_admin_actor_is_refused_before_any_plan_hash(
+    db_session: AsyncSession, monkeypatch, tmp_path, capsys
+) -> None:
+    admin, audit, backup_ref = await _prod_env(db_session, monkeypatch, tmp_path)
+    plain = User(email="plain@example.test", is_verified=True, is_admin=False)
+    db_session.add(plain)
+    await db_session.flush()
+    db_session.add(
+        OAuthIdentity(
+            user_id=plain.id,
+            provider=OAuthProvider.google,
+            provider_user_id=f"g-{plain.id}",
+            email=plain.email,
+        )
+    )
+    await db_session.flush()
+    args = _prod(tmp_path, audit, backup_ref)
+    args.actor = plain.email
+    capsys.readouterr()
+
+    with pytest.raises(PrecheckError):
+        await mod.run(args, LABEL, now=NOW)
+
+    assert not re.search(r"[0-9a-f]{64}", capsys.readouterr().out)
+
+
+def _fail_audit_on(monkeypatch, phases: set[str]) -> None:
+    real = _audit.append_audit_line
+
+    def fake(path, record):
+        if record["phase"] in phases:
+            raise _audit.AuditWriteFailed("disk full")
+        return real(path, record)
+
+    monkeypatch.setattr(_audit, "append_audit_line", fake)
+
+
+async def _ready(db_session, monkeypatch, tmp_path, capsys):
+    admin, audit, backup_ref = await _prod_env(db_session, monkeypatch, tmp_path)
+    digest = await _hash(audit, _prod(tmp_path, audit, backup_ref), capsys)
+    _fresh(audit)
+    args = _prod(tmp_path, audit, backup_ref, commit=True, plan_hash=digest)
+    return audit, args
+
+
+async def test_m4_intent_write_failure_returns_one_and_never_touches_the_db(
+    db_session: AsyncSession, monkeypatch, tmp_path, capsys
+) -> None:
+    audit, args = await _ready(db_session, monkeypatch, tmp_path, capsys)
+    before = await _count(db_session)
+    _fail_audit_on(monkeypatch, {"intent"})
+
+    assert await mod.run(args, LABEL, now=NOW) == 1
+
+    assert await _count(db_session) == before
+    assert not audit.exists()
+
+
+async def test_m4_committed_write_failure_returns_one_after_the_rows_exist(
+    db_session: AsyncSession, monkeypatch, tmp_path, capsys
+) -> None:
+    audit, args = await _ready(db_session, monkeypatch, tmp_path, capsys)
+    before = await _count(db_session)
+    _fail_audit_on(monkeypatch, {"committed"})
+    capsys.readouterr()
+
+    assert await mod.run(args, LABEL, now=NOW) == 1
+
+    captured = capsys.readouterr()
+    assert await _count(db_session) == before + 1
+    created_id = (
+        await db_session.execute(select(Poster.id).where(Poster.title.like("%INF52%")))
+    ).scalar_one()
+    assert str(created_id) in captured.out
+    assert "ห้ามรันซ้ำ" in captured.err
+    assert [r["phase"] for r in _audit.read_audit_lines(audit)] == ["intent"]
+
+
+def test_l1_an_intent_without_committed_or_failed_is_reported_as_unfinished() -> None:
+    sha = "a" * 64
+    base = {"lane": "create", "target": "production", "file_sha256": sha}
+    intent = {**base, "phase": "intent", "ran_at": "t1"}
+    find = lambda recs: mod.find_unfinished_intent(  # noqa: E731
+        recs, target="production", file_sha256=sha
+    )
+    assert find([intent]) == intent
+    assert find([intent, {**base, "phase": "failed"}]) is None
+    assert find([intent, {**base, "phase": "committed"}]) is None
+    # intent ใหม่หลัง failed ถือว่าค้างอีกครั้ง
+    again = {**base, "phase": "intent", "ran_at": "t2"}
+    assert find([intent, {**base, "phase": "failed"}, again]) == again
+    # ไฟล์อื่น / target อื่น / lane อื่น ไม่นับ
+    assert find([{**intent, "file_sha256": "b" * 64}]) is None
+    assert find([{**intent, "target": "sit"}]) is None
+    assert find([{**intent, "lane": "split"}]) is None
+
+
+async def test_l1_run_prints_the_warning_when_an_intent_is_left_dangling(
+    db_session: AsyncSession, monkeypatch, tmp_path, capsys
+) -> None:
+    admin, audit, backup_ref = await _prod_env(db_session, monkeypatch, tmp_path)
+    args = _prod(tmp_path, audit, backup_ref)
+    sha = hashlib.sha256(args.file.read_bytes()).hexdigest()
+    audit.write_text(
+        json.dumps(
+            {
+                "phase": "intent",
+                "lane": "create",
+                "target": "production",
+                "file_sha256": sha,
+                "ran_at": "2026-12-20T00:00:00+00:00",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    _fresh(audit)
+    capsys.readouterr()
+
+    assert await mod.run(args, LABEL, now=NOW) == 0
+
+    assert "ไม่มี 'committed'/'failed'" in capsys.readouterr().err

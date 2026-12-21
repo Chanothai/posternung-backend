@@ -892,6 +892,8 @@ docker exec posternung-production-db sh -c \
   'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
    -t posters -t poster_attribute_reviews -t poster_images \
    -f "/backups/$(date -u +%Y%m%dT%H%M%SZ).dump"'
+# 🔴 เส้นที่ 6 (split) เขียน `poster_splits` ด้วย — รอบ split ต้องเพิ่ม `-t poster_splits`
+# ไม่งั้น backup ไม่ครอบแถวที่จะเกิด (ดู §7.4) · เส้นที่ 9 (create) เขียนแค่ `posters`
 
 # 2. dry-run — จด plan-hash ที่พิมพ์ออกมา (พิมพ์ก็ต่อเมื่อผ่านด่าน ①②③⑥⑧ แล้วเท่านั้น
 # — ถ้า TOTP/actor ผิด จะไม่เห็น plan-hash เลย)
@@ -942,6 +944,68 @@ percent-encode (รหัสผ่านจริงมีโอกาสมี�
 เทียบ ไม่ได้ใช้ป้ายนี้ตัดสินอะไรเลย สิ่งที่เปลี่ยนแค่ **สิ่งที่พิมพ์ให้คนอ่าน** — ถ้าเจอ
 ป้ายนี้ระหว่างรันจริง ให้ตรวจสอบด้วยความยาว/ส่วนอื่นของ url แทน อย่าพยายามแก้ให้ป้าย
 "สวย" ขึ้นด้วยการ log DATABASE_URL ดิบ (security-baseline §2)
+
+### 7.4 เส้นที่ 6 (split) และเส้นที่ 9 (create) บน production (ADR-0015 Amendment 8 · INF-52)
+
+ใช้ด่าน 8 ข้อและลำดับ dry-run → commit ของ §7.2 ทุกประการ — ที่ต่างมีแค่ข้อด้านล่าง
+
+1. **วางไฟล์ใน mounted directory เดียวกัน** — ใบงานทุกใบ (`split-entry-prod-*.csv`,
+   `create-entry-prod-*.csv`) และไฟล์ `--counts` ของ split ไว้ที่
+   **`${SCRIPTS_HOST_PATH}/seed/` บน host** แล้วอ้างด้วย path ฝั่งคอนเทนเนอร์
+   `/app/scripts/seed/<ชื่อ>.csv` (เหตุผลเดียวกับ §7.3 ข้อ 3 — `/app/var/ops/` ไม่ใช่ทางเลือก)
+   · `chmod 0600` ไฟล์ `--counts` · ห้าม copy ใหม่ระหว่าง dry-run กับ commit
+2. **backup**: split ใช้ `-t posters -t poster_splits -t poster_attribute_reviews -t poster_images`
+   (ต้องมี `poster_splits`) · create ใช้ชุดเดิมของ §7.2 ก็พอ
+3. **ก่อนทำใบงาน split — ตรวจ `is_unique` ของพ่อ (อ่านอย่างเดียว)**: พ่อที่ `is_unique = t`
+   (เซ็นแล้ว) ถูกข้ามเสมอ (ADR-0024 D3) ชิ้นเพิ่มของพ่อแบบนั้นต้องไปเส้นที่ 9 ไม่ใช่เส้นที่ 6:
+
+   ```bash
+   docker exec -i posternung-production-db sh -c \
+     'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -v ON_ERROR_STOP=1' <<'SQL'
+   SET default_transaction_read_only = on;
+   SELECT id, title, is_unique, condition_grade
+     FROM posters WHERE id IN ('<parent-uuid-1>', '<parent-uuid-2>');
+   SQL
+   ```
+
+4. **split — dry-run แล้ว commit** (`--counts` บังคับเมื่อมีแถวที่กรอก และถูกผูกเข้า plan-hash ·
+   ไม่ใส่ `--reviewed-by` — `reviewed_by` คืออีเมลของ `--actor`):
+
+   ```bash
+   docker exec -it posternung-production-app \
+     python scripts/seed/poster_ops.py split apply \
+     --target production --actor <อีเมลแอดมิน google> \
+     --file /app/scripts/seed/split-entry-prod-<รอบ>.csv \
+     --counts /app/scripts/seed/manual-entry-prod-<รอบ>.csv \
+     --audit-log /app/var/ops/audit/split.jsonl
+   # … --commit --plan-hash <จาก dry-run> --backup-ref /app/var/ops/backups/<ไฟล์> --reviewed-at <…>
+   #   ตามข้อ 2–3 ของ §7.2 (TOTP รอบใหม่ · --file/--counts เดิมเป๊ะ)
+   ```
+
+5. **create — dry-run แล้ว commit** (เขียน `create-entry-prod-<รอบ>.csv` เอง 5 คอลัมน์ ·
+   dry-run บอกจำนวนแถวเดิมที่ `title` ตรง — อ่านก่อน commit · ไม่มี `--counts`):
+
+   ```bash
+   docker exec -it posternung-production-app \
+     python scripts/seed/poster_ops.py create apply \
+     --target production --actor <อีเมลแอดมิน google> \
+     --file /app/scripts/seed/create-entry-prod-<รอบ>.csv \
+     --audit-log /app/var/ops/audit/create.jsonl
+   # … --commit --plan-hash <…> --backup-ref <…> --reviewed-at <…> ตาม §7.2
+   ```
+
+   ถ้า audit log มี `intent` ของไฟล์นี้ที่ไม่มี `committed`/`failed` ตามหลัง create จะ
+   **เตือนที่ stderr** — ตรวจ `posters` ว่าแถวถูกสร้างไปแล้วหรือยังก่อนรันซ้ำ
+6. **เก็บ id ที่สร้างไว้ส่ง INF-59 / เส้นที่ 5** — ทั้งสองเส้นพิมพ์ id ของทุกแถวใหม่ออกจอหลัง commit
+   และเก็บไว้ใน record `committed` ของ audit (`created_poster_ids`) — อ่านบน host:
+
+   ```bash
+   tail -1 /opt/posternung-ops/audit/create.jsonl | python3 -c \
+     'import json,sys; print("\n".join(json.load(sys.stdin)["created_poster_ids"]))'
+   ```
+
+   ถ้าบรรทัด `committed` เขียนไม่สำเร็จ (สคริปต์คืน 1 พร้อมข้อความ "ห้ามรันซ้ำ") ให้คัดลอก id
+   จากจอทันที — แถวถูกสร้างจริงแล้ว
 
 ### 7.3 เส้นที่ 5 (correction) บน production — `--counts` เพิ่มไฟล์ที่สอง (ADR-0015 Amendment 5 · INF-50)
 

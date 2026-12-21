@@ -135,7 +135,8 @@ from scripts.seed.manual_entry import (  # noqa: E402
     FieldSpec,
     _enum_parser,
     assert_target,
-    load_count_actual_by_poster,
+    load_count_actual_by_poster,  # noqa: F401 - เทส identity กับเส้นที่ 3 อ้างผ่านโมดูลนี้
+    load_count_actual_with_bytes,
 )
 from scripts.seed.reference_entry import DEFAULT_REFERENCE_CSV  # noqa: E402
 
@@ -938,8 +939,10 @@ async def run(args: argparse.Namespace, target_label: str, *, now: datetime) -> 
     # PrecheckError ของไฟล์นี้ (ไม่พบไฟล์ / header ไม่มี count_actual) ขึ้นก่อนเสมอ
     # ไม่ปนกับ error ที่มาจากชั้น DB
     counts: dict[uuid.UUID, int | None] = {}
+    counts_bytes: bytes | None = None
     if has_filled_rows:
-        counts = load_count_actual_by_poster(args.counts)
+        # อ่านครั้งเดียว — ไบต์ที่พาร์สคือไบต์ที่ผูก plan-hash (A8-D4)
+        counts, counts_bytes = load_count_actual_with_bytes(args.counts)
 
     is_production = getattr(args, "target", "dev") == "production"
 
@@ -960,7 +963,7 @@ async def run(args: argparse.Namespace, target_label: str, *, now: datetime) -> 
             # A8-D3 — ด่าน 8 ข้อบังคับทั้ง dry-run และ commit (เว้นข้อที่ระบุว่า commit
             # เท่านั้น) · ④ ครอบ --file + --counts (A5 · เมื่อมีแถวที่กรอก)
             extra_inputs = (
-                {"--counts": args.counts.read_bytes()} if has_filled_rows else None
+                {"--counts": counts_bytes} if counts_bytes is not None else None
             )
             digest = _production_gate.plan_digest(
                 args.file.read_bytes(),
@@ -1099,9 +1102,11 @@ async def run(args: argparse.Namespace, target_label: str, *, now: datetime) -> 
             # สดใหม่ทุกแถว) — จับไว้เพื่อไม่ให้คนเห็น traceback ดิบ ไม่ใช่เพราะคาดว่า
             # จะเกิดบ่อย (AC-3: ด่านชั้นสคริปต์ไม่ใช่ตัวกันจริง — DB ต่างหากที่เป็น
             # fail-closed จริง)
+            # 🔴 ไม่พิมพ์ `{exc}` ทั้งก้อน — ข้อความของ driver ฝังค่าของแถวที่ชน (รวม
+            # `reviewed_by` = อีเมลแอดมิน) ไว้ใน DETAIL · พิมพ์เฉพาะชื่อ constraint
             print(
-                f"\n🔴 commit ล้มเหลว (IntegrityError) — rollback แล้ว ไม่มีอะไรถูกเขียนจริง:"
-                f"\n{exc}",
+                "\n🔴 commit ล้มเหลว (IntegrityError"
+                f"{_constraint_suffix(exc)}) — rollback แล้ว ไม่มีอะไรถูกเขียนจริง",
                 file=sys.stderr,
             )
             return 1
@@ -1137,6 +1142,12 @@ async def run(args: argparse.Namespace, target_label: str, *, now: datetime) -> 
             )
             return 1
     return 0
+
+
+def _constraint_suffix(exc: Exception) -> str:
+    """`: <constraint_name>` ถ้า driver ระบุ ไม่งั้นว่าง — ไม่ดึงข้อความ/DETAIL ใด ๆ"""
+    name = getattr(getattr(exc, "orig", None), "constraint_name", None)
+    return f": {name}" if isinstance(name, str) and name else ""
 
 
 def main() -> int:

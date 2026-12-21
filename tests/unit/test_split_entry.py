@@ -771,7 +771,9 @@ class _FakeSession:
         # ‹INF-52› provenance ของ --counts (`SELECT posters.id ...` คอลัมน์เดียว) มาก่อน
         # แล้วค่อย _load_parents (หกคอลัมน์) และ _load_taken_pieces (สองคอลัมน์) — แยกด้วย
         # **จำนวนคอลัมน์ของ statement** ไม่ใช่ลำดับเรียก · provenance ตอบว่า "มีอยู่" สำหรับ
-        # ทุก id ที่เป็นพ่อใน parent_rows (เทสที่ต้องการให้ id ไม่มีอยู่จริงใช้ DB จริง)
+        # ทุก id ที่เป็นพ่อใน parent_rows — fake นี้ **ไม่ทดสอบ** provenance (มันตอบ "มี" เสมอ) ·
+        # เทสที่พิสูจน์ว่าด่านนี้ปฏิเสธ id ที่ไม่อยู่ใน posters จริงใช้ DB จริงที่
+        # `test_split_entry_production.py::test_m1_a_counts_row_whose_poster_...`
         columns = list(stmt.selected_columns)
         if len(columns) == 1:
             return _FakeResult([(row[0],) for row in self._parent_rows])
@@ -2064,3 +2066,16 @@ async def test_bypassing_the_script_level_gate_still_hits_the_db_constraint(
         .all()
     )
     assert len(all_splits) == 1  # ยังเป็นแถวเดิมแถวเดียว ไม่มีอะไรเพิ่ม
+
+
+def test_load_count_actual_with_bytes_returns_the_bytes_it_parsed_from_one_read(
+    tmp_path: Path,
+) -> None:
+    """A8-D4 — ไบต์ที่คืนคือไบต์ที่พาร์ส (ไม่อ่านซ้ำ) · ผลเท่ากับ `load_count_actual_by_poster`"""
+    path = tmp_path / "manual-entry.csv"
+    _write_manual_csv(path, [{"poster_uuid": str(PARENT), "count_actual": "4"}])
+    counts, data = manual_mod.load_count_actual_with_bytes(path)
+    assert data == path.read_bytes()
+    assert counts == manual_mod.load_count_actual_by_poster(path) == {PARENT: 4}
+    with pytest.raises(PrecheckError, match="ไม่พบใบงาน"):
+        manual_mod.load_count_actual_with_bytes(tmp_path / "none.csv")

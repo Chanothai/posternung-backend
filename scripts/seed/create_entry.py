@@ -333,6 +333,31 @@ def assert_not_already_committed(
             )
 
 
+def find_unfinished_intent(
+    records: list[dict[str, Any]], *, target: str, file_sha256: str
+) -> dict[str, Any] | None:
+    """L-1 — record `intent` ล่าสุดของไฟล์นี้บน target นี้ที่ **ไม่มี `committed`/`failed` ตามหลัง**
+
+    แปลว่ารอบก่อนอาจเขียน DB ไปแล้วแต่ audit ไม่ครบ (process ตายกลางทาง / เขียน `committed`
+    ไม่สำเร็จ) — guard A8-D7 มองไม่เห็นเพราะมันดูแค่ `committed` · เป็นคำเตือน ไม่ใช่เหตุปฏิเสธ
+    (intent ค้างอาจเป็น commit ที่ล้มก่อนเขียนอะไรจริงก็ได้) · pure
+    """
+    pending: dict[str, Any] | None = None
+    for record in records:
+        if (
+            record.get("lane") != LANE
+            or record.get("target") != target
+            or record.get("file_sha256") != file_sha256
+        ):
+            continue
+        phase = record.get("phase")
+        if phase == "intent":
+            pending = record
+        elif phase in ("committed", "failed"):
+            pending = None
+    return pending
+
+
 def assert_schema_ready(missing_columns: list[str], has_house_seller: bool) -> None:
     """ปลายทางต้องมีคอลัมน์ครบและมีแถว house seller — pure เพื่อให้ test ครอบได้"""
     if missing_columns:
@@ -500,11 +525,23 @@ async def run(args: argparse.Namespace, target_label: str, *, now: datetime) -> 
         audit_path = Path(args.audit_log) if getattr(args, "audit_log", None) else None
         if audit_path is not None:
             try:
+                audit_records = read_audit_lines(audit_path)
                 assert_not_already_committed(
-                    read_audit_lines(audit_path),
+                    audit_records,
                     target=args.target,
                     file_sha256=file_sha256,
                 )
+                unfinished = find_unfinished_intent(
+                    audit_records, target=args.target, file_sha256=file_sha256
+                )
+                if unfinished is not None:
+                    print(
+                        "\n⚠️  audit log มี 'intent' ของไฟล์นี้ (ran_at "
+                        f"{unfinished.get('ran_at')}) ที่ไม่มี 'committed'/'failed' ตามหลัง — "
+                        "รอบก่อนอาจเขียน DB ไปแล้วแต่ audit ไม่ครบ · ตรวจ posters ว่ามีแถว "
+                        "ที่ title/ราคาตรงใบงานนี้อยู่แล้วหรือยัง **ก่อน** --commit",
+                        file=sys.stderr,
+                    )
             except AuditReadFailed as exc:
                 raise PrecheckError(
                     f"อ่าน --audit-log ไม่ได้ ({exc}) — ตรวจไม่ได้ว่าใบงานนี้ถูก commit "

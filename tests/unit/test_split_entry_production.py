@@ -306,3 +306,232 @@ def test_run_never_references_the_default_counts_path() -> None:
     assert not any(
         isinstance(v, ast.Constant) and v.value == "" for v in keywords.values()
     )
+
+
+# --------------------------------------------------------------------------
+# INF-52 รอบ 2 — M-1 · M-3 · M-4 · L-2 · L-4 · L-5
+# --------------------------------------------------------------------------
+
+import dataclasses  # noqa: E402
+import sys  # noqa: E402
+import uuid  # noqa: E402
+
+from app.models.enums import OAuthProvider  # noqa: E402
+from app.models.user import OAuthIdentity, User  # noqa: E402
+from scripts import _audit  # noqa: E402
+from scripts import _production_gate as gate  # noqa: E402
+
+
+async def _count_children(session) -> tuple[int, int]:
+    posters = await session.scalar(select(func.count()).select_from(Poster))
+    splits = await session.scalar(select(func.count()).select_from(PosterSplit))
+    return posters, splits
+
+
+async def test_m1_a_counts_row_whose_poster_is_not_in_posters_refuses_the_whole_file(
+    db_session: AsyncSession, monkeypatch, tmp_path, capsys
+) -> None:
+    """M-1 (provenance) — `--counts` ของ target อื่นมี poster_uuid ที่ไม่อยู่ใน posters ของ
+    target นี้ → ปฏิเสธทั้งไฟล์ก่อนเขียนอะไร แม้แถวใบงานเองจะใช้พ่อที่มีจริง (dev ก็ต้องกัน)
+    """
+    parent = await _parent(db_session)
+    import app.core.database as db_module
+
+    monkeypatch.setattr(
+        db_module, "async_session_maker", lambda: _SessionCtx(db_session)
+    )
+    ghost = uuid.UUID("99999999-9999-4999-8999-999999999999")
+    args = _args(tmp_path, parent.id, target="dev", commit=True, actor=None)
+    args.reviewed_by = "chanothai"
+    _write_manual_csv(
+        args.counts,
+        [
+            {"poster_uuid": str(parent.id), "count_actual": "5"},
+            {"poster_uuid": str(ghost), "count_actual": "3"},
+        ],
+    )
+    before = await _count_children(db_session)
+
+    with pytest.raises(PrecheckError) as exc:
+        await mod.run(args, "x", now=NOW)
+
+    assert str(ghost) in str(exc.value)
+    assert await _count_children(db_session) == before
+
+
+async def _plain_user(session: AsyncSession) -> User:
+    user = User(email="plain@example.test", is_verified=True, is_admin=False)
+    session.add(user)
+    await session.flush()
+    session.add(
+        OAuthIdentity(
+            user_id=user.id,
+            provider=OAuthProvider.google,
+            provider_user_id=f"g-{user.id}",
+            email=user.email,
+        )
+    )
+    await session.flush()
+    return user
+
+
+async def test_m3_a_dry_run_goes_through_totp_before_any_plan_hash_is_printed(
+    db_session: AsyncSession, monkeypatch, tmp_path, capsys
+) -> None:
+    admin, audit, backup_ref = await _env(db_session, monkeypatch, tmp_path)
+    parent = await _parent(db_session)
+    monkeypatch.setattr(gate.getpass, "getpass", lambda prompt="": "000000")
+    capsys.readouterr()
+
+    with pytest.raises(PrecheckError):
+        await mod.run(_args(tmp_path, parent.id, audit_log=str(audit)), LABEL, now=NOW)
+
+    assert not re.search(r"[0-9a-f]{64}", capsys.readouterr().out)
+
+
+async def test_m3_a_dry_run_by_a_non_admin_actor_is_refused_without_a_plan_hash(
+    db_session: AsyncSession, monkeypatch, tmp_path, capsys
+) -> None:
+    admin, audit, backup_ref = await _env(db_session, monkeypatch, tmp_path)
+    parent = await _parent(db_session)
+    plain = await _plain_user(db_session)
+    capsys.readouterr()
+
+    with pytest.raises(PrecheckError):
+        await mod.run(
+            _args(tmp_path, parent.id, actor=plain.email, audit_log=str(audit)),
+            LABEL,
+            now=NOW,
+        )
+
+    assert not re.search(r"[0-9a-f]{64}", capsys.readouterr().out)
+
+
+async def _ready_commit(db_session, monkeypatch, tmp_path, capsys):
+    admin, audit, backup_ref = await _env(db_session, monkeypatch, tmp_path)
+    parent = await _parent(db_session)
+    dry = _args(tmp_path, parent.id, audit_log=str(audit))
+    digest = await _dry_run_hash(db_session, audit, dry, capsys)
+    args = _args(
+        tmp_path,
+        parent.id,
+        commit=True,
+        plan_hash=digest,
+        audit_log=str(audit),
+        backup_ref=str(backup_ref),
+    )
+    _fresh_totp(audit)
+    return admin, audit, parent, args
+
+
+def _fail_audit_on(monkeypatch, phases: set[str]) -> list[str]:
+    real = _audit.append_audit_line
+    seen: list[str] = []
+
+    def fake(path, record):
+        seen.append(record["phase"])
+        if record["phase"] in phases:
+            raise _audit.AuditWriteFailed("disk full")
+        return real(path, record)
+
+    monkeypatch.setattr(_audit, "append_audit_line", fake)
+    return seen
+
+
+async def test_m4_intent_write_failure_returns_one_and_never_touches_the_db(
+    db_session: AsyncSession, monkeypatch, tmp_path, capsys
+) -> None:
+    admin, audit, parent, args = await _ready_commit(
+        db_session, monkeypatch, tmp_path, capsys
+    )
+    before = await _count_children(db_session)
+    _fail_audit_on(monkeypatch, {"intent"})
+
+    assert await mod.run(args, LABEL, now=NOW) == 1
+
+    assert await _count_children(db_session) == before
+    assert not audit.exists()
+
+
+async def test_m4_integrity_error_rolls_back_writes_the_failed_beat_and_hides_detail(
+    db_session: AsyncSession, monkeypatch, tmp_path, capsys
+) -> None:
+    """child id = id ของพ่อ → PK ชน · L-2: stderr ต้องไม่มีอีเมลแอดมิน/DETAIL"""
+    admin, audit, parent, args = await _ready_commit(
+        db_session, monkeypatch, tmp_path, capsys
+    )
+    before = await _count_children(db_session)
+    parent_id = parent.id
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: parent_id)
+    capsys.readouterr()
+
+    assert await mod.run(args, LABEL, now=NOW) == 1
+
+    err = capsys.readouterr().err
+    assert "IntegrityError" in err
+    assert "owner@example.test" not in err
+    assert "DETAIL" not in err and "Key (" not in err
+    # rollback บน db_session (savepoint) ล้างพ่อที่เทสสร้างด้วย — เทียบแค่ poster_splits
+    assert (await _count_children(db_session))[1] == before[1]
+    phases = [r["phase"] for r in _audit.read_audit_lines(audit)]
+    assert phases == ["intent", "failed"]
+
+
+async def test_m4_committed_write_failure_returns_one_but_the_rows_exist_and_ids_printed(
+    db_session: AsyncSession, monkeypatch, tmp_path, capsys
+) -> None:
+    admin, audit, parent, args = await _ready_commit(
+        db_session, monkeypatch, tmp_path, capsys
+    )
+    before = await _count_children(db_session)
+    _fail_audit_on(monkeypatch, {"committed"})
+    capsys.readouterr()
+
+    assert await mod.run(args, LABEL, now=NOW) == 1
+
+    captured = capsys.readouterr()
+    assert await _count_children(db_session) == (before[0] + 1, before[1] + 1)
+    child_id = (
+        await db_session.execute(select(PosterSplit.child_poster_id))
+    ).scalar_one()
+    assert str(child_id) in captured.out
+    assert "ห้ามรันซ้ำ" in captured.err
+
+
+def test_l4_the_digest_binds_the_plan_action() -> None:
+    row = mod.SplitRow(
+        lineno=2,
+        parent_poster_uuid=PARENT_ID_FOR_DIGEST,
+        payload=None,
+    )
+    a = mod.PlannedSplit(
+        row=row, action=mod.RowAction.SKIP_NOT_FOUND, parent_title=None
+    )
+    b = dataclasses.replace(a, action=mod.RowAction.SKIP_NOT_ELIGIBLE)
+    assert mod._plan_digest_input([a]) != mod._plan_digest_input([b])
+    assert mod._plan_digest_input([a]) == mod._plan_digest_input(
+        [dataclasses.replace(a)]
+    )
+
+
+PARENT_ID_FOR_DIGEST = uuid.UUID("11111111-1111-1111-1111-111111111111")
+
+
+def test_l5_main_rejects_reviewed_by_on_production(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "split_entry.py",
+            "--target",
+            "production",
+            "--actor",
+            "owner@example.test",
+            "--reviewed-by",
+            "someone",
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        mod.main()
+    assert exc.value.code == 2
+    assert "--reviewed-by" in capsys.readouterr().err
