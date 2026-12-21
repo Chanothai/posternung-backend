@@ -134,6 +134,7 @@ def test_the_map_covers_all_lanes_in_order() -> None:
     """`README.md` §5 — แผนที่ที่ตกไปหนึ่งเส้นจะ `--help` ครบดูดีแต่เรียกเส้นนั้นไม่ได้
 
     ‹2026-08-16› เจ็ด → แปด · เส้นที่ 8 = นำเข้ารูปจากโฟลเดอร์ (ADR-0026 D10 · INF-27)
+    ‹2026-12-21› แปด → เก้า · เส้นที่ 9 = สร้างแถวใหม่ (`create` · ADR-0015 A8-D5 · INF-52)
     """
     assert [lane.number for lane in poster_ops.LANES.values()] == [
         1,
@@ -144,11 +145,15 @@ def test_the_map_covers_all_lanes_in_order() -> None:
         6,
         7,
         8,
+        9,
     ]
 
 
-def test_only_the_sold_lane_has_no_sheet() -> None:
-    """ADR-0025 OD-3 — เส้นที่ 7 เป็นเส้นเดียวที่ไม่มีใบงาน CSV (argument ต่อใบ)
+def test_only_sold_photo_and_create_have_no_sheet_maker() -> None:
+    """ADR-0025 OD-3 — เส้นที่ 7 ไม่มีใบงาน CSV (argument ต่อใบ) · เส้นที่ 9 (`create`)
+    ไม่มีตัวสร้างใบงานเพราะไม่มีอะไรให้ดึงจาก DB (แถวยังไม่มี — เขียน create-entry.csv เอง)
+
+    เดิมชื่อ `test_only_the_sold_lane_has_no_sheet` — เปลี่ยนชื่อตามเนื้อหาจริง ไม่ลบ
 
     assertion เชิงลบคู่กับเชิงบวก: เส้นอื่น**ต้องมี** sheet ครบทุกเส้น ไม่ใช่แค่
     "sold ไม่มี" ซึ่งยังเขียวได้แม้เส้นอื่นจะหาย sheet ไปด้วย
@@ -159,7 +164,7 @@ def test_only_the_sold_lane_has_no_sheet() -> None:
     # ‹2026-08-16› เส้นที่ 8 เข้ามาเป็นตัวที่สองที่ไม่มีใบงาน — ด้วยเหตุผลคนละอย่าง:
     # `sold` เพราะปริมาณน้อยจึงใช้ argument ต่อใบ (ADR-0025 OD-3) ส่วน `photo`
     # เพราะ "ใบงาน" ของมันคือตัวโฟลเดอร์รูปเอง ชื่อไฟล์คือช่องที่คนกรอก
-    assert without_sheet == {"sold", "photo"}
+    assert without_sheet == {"sold", "photo", "create"}
 
 
 # ---------------------------------------------------------------- AC-6 · AC-7

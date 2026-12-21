@@ -723,12 +723,25 @@ def _write_sheet(path, rows: list[dict[str, str]]) -> None:
         writer.writerows(rows)
 
 
+class _FakeScalars:
+    def __init__(self, values: list[object]) -> None:
+        self._values = values
+
+    def all(self) -> list[object]:
+        return self._values
+
+
 class _FakeResult:
     def __init__(self, rows: list[tuple]) -> None:
         self._rows = rows
 
     def all(self) -> list[tuple]:
         return self._rows
+
+    def scalars(self) -> _FakeScalars:
+        # ใช้เฉพาะ provenance ของ `--counts` (`assert_counts_belong_to_target()`) —
+        # ตอบด้วยค่าแรกของแต่ละแถว
+        return _FakeScalars([row[0] for row in self._rows])
 
 
 class _FakeSession:
@@ -755,10 +768,14 @@ class _FakeSession:
 
     async def execute(self, stmt: object) -> _FakeResult:
         self.executed.append(stmt)
-        # ลำดับเรียกคงที่ตาม run(): _load_parents ก่อน แล้วค่อย _load_taken_pieces
-        # (ทรงเดียวกับ precondition ของ _FakeSession อื่น ๆ ในโฟลเดอร์นี้ — เปราะบาง
-        # ต่อการสลับลำดับใน run() โดยตั้งใจ เพราะทำให้ fake นี้เล็กพอจะอ่านออกทั้งไฟล์)
-        if len(self.executed) == 1:
+        # ‹INF-52› provenance ของ --counts (`SELECT posters.id ...` คอลัมน์เดียว) มาก่อน
+        # แล้วค่อย _load_parents (หกคอลัมน์) และ _load_taken_pieces (สองคอลัมน์) — แยกด้วย
+        # **จำนวนคอลัมน์ของ statement** ไม่ใช่ลำดับเรียก · provenance ตอบว่า "มีอยู่" สำหรับ
+        # ทุก id ที่เป็นพ่อใน parent_rows (เทสที่ต้องการให้ id ไม่มีอยู่จริงใช้ DB จริง)
+        columns = list(stmt.selected_columns)
+        if len(columns) == 1:
+            return _FakeResult([(row[0],) for row in self._parent_rows])
+        if len(columns) == 6:
             return _FakeResult(self._parent_rows)
         return _FakeResult(self._taken_piece_rows)
 
@@ -783,13 +800,33 @@ class _SessionCtx:
         return False
 
 
+# INF-52 (A8-D4) — แหล่งผลนับคือ `args.counts` ไม่ใช่ `DEFAULT_MANUAL_CSV` อีกต่อไป · เทสทุกตัว
+# ที่เรียก `run()` เขียนไฟล์ผลนับของตัวเองผ่าน `_install_counts()` แล้ว `_ns()` ใส่ path นั้นเป็น
+# `counts=` ให้ — ตัวแปรโมดูลนี้ถูก reset ก่อนทุกเทส (autouse) ⇒ เทสที่ลืมเรียก
+# `_install_counts()` จะได้ `counts=None` แล้วชนด่าน "ต้องระบุ --counts" เสียงดัง ไม่ใช้ path
+# ของเทสก่อนหน้าเงียบ ๆ
+NOW = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+_COUNTS_PATH: dict[str, Path | None] = {"path": None}
+
+
+@pytest.fixture(autouse=True)
+def _reset_counts_path() -> None:
+    _COUNTS_PATH["path"] = None
+
+
 def _install_counts(monkeypatch, tmp_path: Path, rows: list[dict[str, str]]) -> None:
-    """`load_count_actual_by_poster()` อ่านไฟล์แยกจาก DB — ทุกเทสที่เรียก `run()` ต้องชี้
-    `DEFAULT_MANUAL_CSV` ไปที่ fixture ของตัวเอง ไม่งั้นจะไปอ่านไฟล์จริงของเครื่อง
-    """
+    """เขียนไฟล์ผลนับของเทสนี้ — `_ns()` จะส่ง path นี้เข้า `run()` เป็น `counts=`"""
     manual_csv = tmp_path / "manual-entry.csv"
     _write_manual_csv(manual_csv, rows)
-    monkeypatch.setattr(mod, "DEFAULT_MANUAL_CSV", manual_csv)
+    _COUNTS_PATH["path"] = manual_csv
+
+
+def _ns(**kwargs: object) -> argparse.Namespace:
+    """`argparse.Namespace` ของ `run()` — เติม `counts` (จาก `_install_counts()`) และ
+    `target="dev"` ให้ ถ้าเทสไม่ได้ระบุเอง"""
+    kwargs.setdefault("counts", _COUNTS_PATH["path"])
+    kwargs.setdefault("target", "dev")
+    return argparse.Namespace(**kwargs)
 
 
 # --------------------------------------------------------------------------
@@ -823,7 +860,7 @@ async def test_run_raises_when_the_table_is_missing(monkeypatch, tmp_path) -> No
     sheet = tmp_path / "split-entry.csv"
     _write_sheet(sheet, [_raw()])
 
-    args = argparse.Namespace(
+    args = _ns(
         file=sheet,
         commit=True,
         reviewed_by="chanothai",
@@ -831,7 +868,7 @@ async def test_run_raises_when_the_table_is_missing(monkeypatch, tmp_path) -> No
     )
 
     with pytest.raises(PrecheckError, match="poster_splits"):
-        await mod.run(args, "fake-target")
+        await mod.run(args, "fake-target", now=NOW)
 
 
 async def test_run_refuses_a_sheet_that_belongs_to_another_lane(tmp_path) -> None:
@@ -839,14 +876,14 @@ async def test_run_refuses_a_sheet_that_belongs_to_another_lane(tmp_path) -> Non
     เทสนี้ต้องแดงเพราะจะไม่มี PrecheckError โยนออกมา (ไม่ต้องมี DB/ไฟล์ใบงานจริงเลย —
     ด่านนี้เช็คแค่ชื่อไฟล์ก่อนแตะอะไรอื่น)
     """
-    args = argparse.Namespace(
+    args = _ns(
         file=DEFAULT_MANUAL_CSV,  # ใบงานของเส้นที่ 3 ไม่ใช่ของเส้นนี้
         commit=False,
         reviewed_by=None,
         reviewed_at=None,
     )
     with pytest.raises(PrecheckError, match="เส้นที่ 3"):
-        await mod.run(args, "fake-target")
+        await mod.run(args, "fake-target", now=NOW)
 
 
 def test_main_refuses_a_forbidden_target_before_opening_any_session(
@@ -914,14 +951,14 @@ async def test_run_never_executes_an_update_and_only_sets_the_intended_child_fie
     sheet = tmp_path / "split-entry.csv"
     _write_sheet(sheet, [_raw(parent_poster_uuid=str(PARENT))])
 
-    args = argparse.Namespace(
+    args = _ns(
         file=sheet,
         commit=True,
         reviewed_by="chanothai",
         reviewed_at=datetime(2026, 8, 12, 10, 0, tzinfo=UTC),
     )
 
-    result = await mod.run(args, "fake-target")
+    result = await mod.run(args, "fake-target", now=NOW)
 
     assert result == 0
     assert fake_session.committed is True
@@ -989,14 +1026,14 @@ async def test_run_does_not_write_anything_when_no_row_is_eligible(
     sheet = tmp_path / "split-entry.csv"
     _write_sheet(sheet, [_raw(parent_poster_uuid=str(PARENT))])
 
-    args = argparse.Namespace(
+    args = _ns(
         file=sheet,
         commit=True,
         reviewed_by="chanothai",
         reviewed_at=datetime(2026, 8, 12, 10, 0, tzinfo=UTC),
     )
 
-    result = await mod.run(args, "fake-target")
+    result = await mod.run(args, "fake-target", now=NOW)
 
     assert result == 0
     assert fake_session.added == []
@@ -1035,14 +1072,14 @@ async def test_run_skips_only_the_colliding_row_when_the_piece_no_is_taken(
     sheet = tmp_path / "split-entry.csv"
     _write_sheet(sheet, [_raw(parent_poster_uuid=str(PARENT))])
 
-    args = argparse.Namespace(
+    args = _ns(
         file=sheet,
         commit=True,
         reviewed_by="chanothai",
         reviewed_at=datetime(2026, 8, 12, 10, 0, tzinfo=UTC),
     )
 
-    result = await mod.run(args, "fake-target")
+    result = await mod.run(args, "fake-target", now=NOW)
 
     assert result == 0  # ไม่ใช่ 1 — ข้ามแถว ไม่ใช่ปฏิเสธทั้งไฟล์ (A-D6)
     assert fake_session.added == []
@@ -1089,14 +1126,14 @@ async def test_run_prints_the_piece_taken_report_in_commit_mode(
     sheet = tmp_path / "split-entry.csv"
     _write_sheet(sheet, [_raw(parent_poster_uuid=str(PARENT))])
 
-    args = argparse.Namespace(
+    args = _ns(
         file=sheet,
         commit=True,  # 🔴 จุดที่ M19 ทำให้เงียบ
         reviewed_by="chanothai",
         reviewed_at=datetime(2026, 8, 12, 10, 0, tzinfo=UTC),
     )
 
-    result = await mod.run(args, "fake-target")
+    result = await mod.run(args, "fake-target", now=NOW)
     assert result == 0
 
     out = capsys.readouterr().out
@@ -1137,14 +1174,14 @@ async def test_run_prints_the_piece_taken_report_in_dry_run_mode(
     sheet = tmp_path / "split-entry.csv"
     _write_sheet(sheet, [_raw(parent_poster_uuid=str(PARENT))])
 
-    args = argparse.Namespace(
+    args = _ns(
         file=sheet,
         commit=False,  # dry-run
         reviewed_by=None,
         reviewed_at=None,
     )
 
-    result = await mod.run(args, "fake-target")
+    result = await mod.run(args, "fake-target", now=NOW)
     assert result == 0
 
     out = capsys.readouterr().out
@@ -1184,14 +1221,14 @@ async def test_run_skips_the_row_when_the_parent_has_no_count_yet(
     sheet = tmp_path / "split-entry.csv"
     _write_sheet(sheet, [_raw(parent_poster_uuid=str(PARENT))])
 
-    args = argparse.Namespace(
+    args = _ns(
         file=sheet,
         commit=True,
         reviewed_by="chanothai",
         reviewed_at=datetime(2026, 8, 12, 10, 0, tzinfo=UTC),
     )
 
-    result = await mod.run(args, "fake-target")
+    result = await mod.run(args, "fake-target", now=NOW)
 
     assert result == 0
     assert fake_session.added == []
@@ -1225,14 +1262,14 @@ async def test_run_skips_the_row_when_the_piece_no_exceeds_the_count(
     sheet = tmp_path / "split-entry.csv"
     _write_sheet(sheet, [_raw(parent_poster_uuid=str(PARENT))])  # piece_no 2
 
-    args = argparse.Namespace(
+    args = _ns(
         file=sheet,
         commit=True,
         reviewed_by="chanothai",
         reviewed_at=datetime(2026, 8, 12, 10, 0, tzinfo=UTC),
     )
 
-    result = await mod.run(args, "fake-target")
+    result = await mod.run(args, "fake-target", now=NOW)
 
     assert result == 0
     assert fake_session.added == []
@@ -1281,14 +1318,14 @@ async def test_run_passes_the_real_parents_taken_pieces_and_counts_to_plan_write
     sheet = tmp_path / "split-entry.csv"
     _write_sheet(sheet, [_raw(parent_poster_uuid=str(PARENT))])
 
-    args = argparse.Namespace(
+    args = _ns(
         file=sheet,
         commit=True,
         reviewed_by="chanothai",
         reviewed_at=datetime(2026, 8, 12, 10, 0, tzinfo=UTC),
     )
 
-    result = await mod.run(args, "fake-target")
+    result = await mod.run(args, "fake-target", now=NOW)
 
     assert result == 0
     assert len(seen) == 1
@@ -1335,14 +1372,14 @@ async def test_a_parent_with_no_grade_in_the_real_db_is_skipped_through_run(
     sheet = tmp_path / "split-entry.csv"
     _write_sheet(sheet, [_raw(parent_poster_uuid=str(parent_id))])
 
-    args = argparse.Namespace(
+    args = _ns(
         file=sheet,
         commit=True,
         reviewed_by="chanothai",
         reviewed_at=datetime(2026, 8, 12, 10, 0, tzinfo=UTC),
     )
 
-    result = await mod.run(args, "test-db")
+    result = await mod.run(args, "test-db", now=NOW)
     assert result == 0
 
     children = (
@@ -1408,14 +1445,14 @@ async def test_the_parent_row_is_byte_for_byte_unchanged_after_a_real_commit(
         ],
     )
 
-    args = argparse.Namespace(
+    args = _ns(
         file=sheet,
         commit=True,
         reviewed_by="chanothai",
         reviewed_at=datetime(2026, 8, 12, 10, 0, tzinfo=UTC),
     )
 
-    result = await mod.run(args, "test-db")
+    result = await mod.run(args, "test-db", now=NOW)
     assert result == 0
 
     # query กลับมาแบบ Core select (ไม่ผ่าน ORM identity map ของ `parent`) — พิสูจน์ที่
@@ -1501,18 +1538,18 @@ async def test_running_the_same_worksheet_twice_does_not_create_a_second_child(
     sheet = tmp_path / "split-entry.csv"
     _write_sheet(sheet, [_raw(parent_poster_uuid=str(parent_id))])
 
-    args = argparse.Namespace(
+    args = _ns(
         file=sheet,
         commit=True,
         reviewed_by="chanothai",
         reviewed_at=datetime(2026, 8, 12, 10, 0, tzinfo=UTC),
     )
 
-    first = await mod.run(args, "test-db")
+    first = await mod.run(args, "test-db", now=NOW)
     assert first == 0
 
     # ไฟล์เดิม เนื้อหาเดิมเป๊ะ — เหมือนคนลืมว่ารันไปแล้วแล้วกดรันซ้ำ
-    second = await mod.run(args, "test-db")
+    second = await mod.run(args, "test-db", now=NOW)
     assert (
         second == 0
     )  # 🔴 A-D6 — ไม่ใช่ 1 อีกต่อไป ข้ามแถวแล้วรายงาน ไม่ปฏิเสธทั้งไฟล์
@@ -1574,14 +1611,14 @@ async def test_a_freshly_split_child_row_always_has_a_null_verified_at(
     sheet = tmp_path / "split-entry.csv"
     _write_sheet(sheet, [_raw(parent_poster_uuid=str(parent_id))])
 
-    args = argparse.Namespace(
+    args = _ns(
         file=sheet,
         commit=True,
         reviewed_by="chanothai",
         reviewed_at=datetime(2026, 8, 12, 10, 0, tzinfo=UTC),
     )
 
-    result = await mod.run(args, "test-db")
+    result = await mod.run(args, "test-db", now=NOW)
     assert result == 0
 
     (child,) = (
@@ -1669,14 +1706,14 @@ async def test_new_rows_in_the_same_file_still_land_next_to_a_collision(
         ],
     )
 
-    args = argparse.Namespace(
+    args = _ns(
         file=sheet,
         commit=True,
         reviewed_by="chanothai",
         reviewed_at=datetime(2026, 8, 12, 10, 0, tzinfo=UTC),
     )
 
-    result = await mod.run(args, "test-db")
+    result = await mod.run(args, "test-db", now=NOW)
     assert result == 0
 
     splits_b = (
@@ -1739,13 +1776,13 @@ async def test_the_same_parent_can_be_split_across_four_real_runs(
                 )
             ],
         )
-        args = argparse.Namespace(
+        args = _ns(
             file=sheet,
             commit=True,
             reviewed_by="chanothai",
             reviewed_at=datetime(2026, 8, 12, 10, 0, tzinfo=UTC),
         )
-        result = await mod.run(args, "test-db")
+        result = await mod.run(args, "test-db", now=NOW)
         assert result == 0, f"รอบที่ {round_no} ควรสำเร็จ"
 
     splits = (
@@ -1824,13 +1861,13 @@ async def test_generator_and_applier_round_trip_computes_the_real_next_piece(
                 )
             ],
         )
-        args = argparse.Namespace(
+        args = _ns(
             file=sheet,
             commit=True,
             reviewed_by="chanothai",
             reviewed_at=datetime(2026, 8, 12, 10, 0, tzinfo=UTC),
         )
-        result = await mod.run(args, "test-db")
+        result = await mod.run(args, "test-db", now=NOW)
         assert result == 0, f"รอบที่ {round_no} ควรสำเร็จ"
 
     # 🔴 ตัวฆ่า M12 ตัวจริง — ถ้า max_piece+1 กลายเป็น max_piece เฉย ๆ รอบที่ 2/3
@@ -1885,13 +1922,13 @@ async def test_editing_only_the_reason_text_does_not_bypass_the_piece_no_gate(
     _write_sheet(
         sheet1, [_raw(parent_poster_uuid=str(parent_id), reason="เหตุผลรอบแรก")]
     )
-    args1 = argparse.Namespace(
+    args1 = _ns(
         file=sheet1,
         commit=True,
         reviewed_by="chanothai",
         reviewed_at=datetime(2026, 8, 12, 10, 0, tzinfo=UTC),
     )
-    first = await mod.run(args1, "test-db")
+    first = await mod.run(args1, "test-db", now=NOW)
     assert first == 0
 
     # ไฟล์ใหม่ — piece_no เดิม (2, ค่า default ของ _raw()) แต่ reason ถูกแก้ใหม่ทั้ง
@@ -1906,13 +1943,13 @@ async def test_editing_only_the_reason_text_does_not_bypass_the_piece_no_gate(
             )
         ],
     )
-    args2 = argparse.Namespace(
+    args2 = _ns(
         file=sheet2,
         commit=True,
         reviewed_by="chanothai",
         reviewed_at=datetime(2026, 8, 12, 10, 0, tzinfo=UTC),
     )
-    second = await mod.run(args2, "test-db")
+    second = await mod.run(args2, "test-db", now=NOW)
     assert second == 0  # A-D6 — ข้ามแถว (SKIP_PIECE_TAKEN) ไม่ปฏิเสธทั้งไฟล์
 
     splits = (
@@ -1999,14 +2036,14 @@ async def test_bypassing_the_script_level_gate_still_hits_the_db_constraint(
         sheet, [_raw(parent_poster_uuid=str(parent_id), piece_no="2")]
     )  # ชนของเดิมตรง ๆ
 
-    args = argparse.Namespace(
+    args = _ns(
         file=sheet,
         commit=True,
         reviewed_by="chanothai",
         reviewed_at=datetime(2026, 8, 12, 10, 0, tzinfo=UTC),
     )
 
-    result = await mod.run(args, "test-db")
+    result = await mod.run(args, "test-db", now=NOW)
     assert result == 1  # commit ล้มเหลว (IntegrityError) — ไม่ใช่ SKIP เงียบ ๆ
 
     # rollback สะอาด — ไม่มี child ใหม่ค้างอยู่ (แค่ตัวที่สร้างไว้ก่อนเทสเริ่ม)

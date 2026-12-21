@@ -1,10 +1,18 @@
 """สร้าง **ใบงาน** ให้คนกรอกเกรด/ราคา/เหตุผลของชิ้นที่จะแตกออกจากแถวพ่อ — ADR-0024 (INF-22)
 
-    ./venv/bin/python scripts/seed/make_split_sheet.py
-    ./venv/bin/python scripts/seed/make_split_sheet.py --all --out /path/to/sheet.csv
+    ./venv/bin/python scripts/seed/make_split_sheet.py --counts <ใบงาน manual ที่มี count_actual>
+    ./venv/bin/python scripts/seed/make_split_sheet.py --counts <...> --all --out /path/to/sheet.csv
+    ./venv/bin/python scripts/seed/make_split_sheet.py --target sit --counts /tmp/manual-entry-sit.csv --out /tmp/split-entry.csv
 
-อ่าน `posters` จาก **dev DB บนเครื่องนี้** อย่างเดียว ไม่เขียนอะไรเลย — ทรงเดียวกับ
-`make_correction_sheet.py`/`make_manual_sheet.py` ทุกประการ
+อ่าน `posters` จาก **dev หรือ SIT DB** อย่างเดียว ไม่เขียนอะไรเลย — ทรงเดียวกับ
+`make_correction_sheet.py`/`make_manual_sheet.py` ทุกประการ (`--target dev|sit` · INF-52
+AC-4 · ปิด BL-165) · **ไม่เปิด `production`** ในเครื่องมือนี้ (ADR-0015 A3-D1 ข้อ 3 ·
+ใบงานของ production สร้างจาก SIT/dev ที่ id ตรงกันไม่ได้ — ดู BL-162) · `--target sit` ต้อง
+รันข้างในคอนเทนเนอร์ sit และ `--out` ต้องชี้ `/tmp` (mount `scripts/` เป็น `:ro`)
+
+🔴 **`--counts <path>` ไม่มี default (INF-52 · ADR-0015 A8-D4 · ปิด BL-168)** — แหล่งผลนับ
+เป็นไฟล์ที่ผู้รันชี้เอง (สร้างจาก DB ของ target นี้ด้วย `make_manual_sheet.py --target ...`)
+ไม่ถอยไปอ่าน `manual-entry.csv` ของ seed-v2 ซึ่ง id ไม่ตรง DB ของ target ใดเลย
 
 🔴 **สคริปต์นี้ไม่ใช่ตัวตัดสิน และห้ามทำให้เป็น** — สามช่องที่คนกรอก
 (`condition_grade` · `price` · `reason`) ถูกเขียนเป็นค่าว่าง**เสมอ ไม่มี flag ไหน
@@ -79,16 +87,17 @@ REPO_ROOT = SEED_DIR.parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.seed.apply_suggestions import (  # noqa: E402
+    UNPARSEABLE_URL_LABEL,
     PrecheckError,
     _load_env,
-    assert_target_database,
+    _url_label,
 )
 
 # 🔴 import ตัวอ่านใบงานเดียวกับเส้นที่ 3 — ไม่สร้าง CSV reader ของตัวเอง (BL-101/
 # BL-103) `read_manual_sheet()` แค่ parse โครงสร้าง ไม่ validate ค่าแต่ละฟิลด์ ซึ่งพอดี
 # กับที่เครื่องมือนี้ต้องการ: รู้แค่ "นับแล้วหรือยัง" ไม่ใช่ตรวจทั้งไฟล์ของอีกเส้น
 from scripts.seed.manual_entry import (  # noqa: E402
-    DEFAULT_MANUAL_CSV,
+    assert_target,
     read_manual_sheet,
 )
 from scripts.seed.split_entry import (  # noqa: E402
@@ -173,15 +182,15 @@ def load_counted_parent_ids(path: Path) -> set[uuid.UUID]:
     นับแล้ว** ซึ่งเข้าเงื่อนไข "ห้ามรัน" เดียวกับที่ทุกแถวว่าง (fail-closed แบบเดียว
     กับที่ `read_manual_sheet()` ทำอยู่แล้วเมื่อไม่พบไฟล์)
     """
-    counted: set[uuid.UUID] = set()
+    counted: list[uuid.UUID] = []
     for raw in read_manual_sheet(path):
         if not raw.get("count_actual"):
             continue
         try:
-            counted.add(uuid.UUID(raw["poster_uuid"]))
+            counted.append(uuid.UUID(raw["poster_uuid"]))
         except ValueError:
             continue
-    return counted
+    return set(counted)
 
 
 async def load_from_db() -> tuple[list[dict[str, Any]], dict[Any, str], dict[Any, int]]:
@@ -253,6 +262,22 @@ def main() -> int:
         "— 🔴 ไม่ข้ามด่านต้องมีเกรดและด่านต้องมีผลนับ (§สองด่านเพิ่มเติม) กรอบไฟของ "
         "BL-82 ยังเข้าไม่ได้แม้ใส่ flag นี้",
     )
+    parser.add_argument(
+        "--counts",
+        type=Path,
+        required=True,
+        help="path ไปยังใบงาน manual (make_manual_sheet.py --target <target นี้>) ที่มีคอลัมน์ "
+        "count_actual — ไม่มี default (INF-52 A8-D4 · ปิด BL-168) · ใบที่ไม่อยู่ในไฟล์นี้หรือ "
+        "count_actual ว่างไม่เข้าใบงาน",
+    )
+    parser.add_argument(
+        "--target",
+        choices=("dev", "sit"),
+        default="dev",
+        help="ปลายทาง — ผ่านด่านเดียวกับ 7 เส้นอื่น (assert_target()) · ไม่เปิด "
+        "production ในเครื่องมือนี้ (ADR-0015 A3-D1 ข้อ 3) · --target sit ต้องรันข้างใน"
+        "คอนเทนเนอร์ sit และ DATABASE_URL ต้องตรงกับ .env.sit เป๊ะ",
+    )
     args = parser.parse_args()
 
     if args.out.exists():
@@ -265,23 +290,67 @@ def main() -> int:
         return 1
 
     # ADR-0024 INF-22 AC-1 — ต้องรู้ว่าใบไหน "นับแล้ว" ก่อนอ่าน DB ด้วยซ้ำ (fail-closed
-    # ก่อนแตะ DB เลย ถ้า manual-entry.csv หาไม่เจอ — ทรงเดียวกับ precheck อื่น ๆ ในไฟล์นี้)
+    # ก่อนแตะ DB เลย ถ้าไฟล์ --counts หาไม่เจอ — ทรงเดียวกับ precheck อื่น ๆ ในไฟล์นี้)
     try:
-        counted_parent_ids = load_counted_parent_ids(DEFAULT_MANUAL_CSV)
+        counted_parent_ids = load_counted_parent_ids(args.counts)
     except PrecheckError as exc:
         print(f"precheck ไม่ผ่าน: {exc}", file=sys.stderr)
         return 1
 
-    _load_env("dev")
-    database_url = os.environ.get("DATABASE_URL", "")
-    if not database_url:
-        print("ไม่พบ DATABASE_URL", file=sys.stderr)
+    # ตรวจว่าเขียนได้ **ก่อนแตะ DB เลย** (ทรง make_correction_sheet.py · INF-49 AC-7(ก)) —
+    # mount ของ SIT ทำ `scripts/` เป็น `:ro` ทั้งโฟลเดอร์ ⇒ `--out` ที่ชี้ใต้ `/app/scripts`
+    # ต้องถูกปฏิเสธที่นี่ ไม่ใช่ไปพังตอนเปิดไฟล์เขียนหลังอ่าน DB มาแล้วทั้งก้อน
+    if not os.access(args.out.parent, os.W_OK):
+        print(
+            f"เขียน {args.out} ไม่ได้ (โฟลเดอร์ไม่มีอยู่จริงหรือเขียนไม่ได้) — ถ้ารันใน "
+            "คอนเทนเนอร์ sit ให้ --out ชี้ไปที่ /tmp แล้ว docker cp ออกมาแทน "
+            "(scripts/ ถูก mount แบบ read-only ในคอนเทนเนอร์ sit)",
+            file=sys.stderr,
+        )
         return 1
+
     try:
-        target_label = assert_target_database(database_url, "dev")
+        _load_env(args.target)
     except PrecheckError as exc:
         print(f"precheck ไม่ผ่าน: {exc}", file=sys.stderr)
         return 1
+    database_url = os.environ.get("DATABASE_URL", "")
+    if not database_url:
+        print(f"ไม่พบ DATABASE_URL (target={args.target})", file=sys.stderr)
+        return 1
+    try:
+        # 🔴 ใช้เพื่อ**ยืนยัน**เท่านั้น — ไม่ใช้ค่าที่คืนมาเป็นป้ายที่พิมพ์ออกจอ (ทรง
+        # `make_correction_sheet.py`) — ป้ายที่พิมพ์จริงคำนวณจาก `_url_label(database_url)`
+        assert_target(database_url, args.target)
+    except PrecheckError as exc:
+        # 🔴 ข้อความของ `assert_target_database()` ชั้น ① ฝัง `host`/`db_name` ดิบไว้ใน
+        # บางสาขา (BL-167) ⇒ ถ้า url แยกส่วนไม่ได้ พิมพ์ข้อความทั่วไปแทน ไม่พิมพ์ {exc}
+        if _url_label(database_url) == UNPARSEABLE_URL_LABEL:
+            print(
+                "precheck ไม่ผ่าน: DATABASE_URL แยกส่วนไม่ได้ (อาจมีอักขระพิเศษในรหัสผ่านที่"
+                "ไม่ได้ percent-encode) — ตรวจ .env ของ target",
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            f"precheck ไม่ผ่าน: {exc}\n"
+            "(--target sit ต้องรันข้างในคอนเทนเนอร์ posternung-sit-app และ DATABASE_URL "
+            "ต้องตรงกับ .env.sit เป๊ะ — ADR-0015 D8)",
+            file=sys.stderr,
+        )
+        return 1
+
+    target_label = f"{_url_label(database_url)}  [--target {args.target}]"
+
+    hint = ""
+    if args.target == "sit":
+        hint = (
+            "\n--target sit ต้องรัน **ข้างในคอนเทนเนอร์ posternung-sit-app** "
+            "ไม่ใช่จากเครื่องนี้:\n"
+            "  docker exec posternung-sit-app python scripts/seed/make_split_sheet.py "
+            "--target sit --counts /tmp/manual-entry-sit.csv --out /tmp/split-entry.csv\n"
+            "แล้ว docker cp ออกมา (scripts/ mount แบบ read-only ใต้ /app/scripts)"
+        )
 
     import asyncio
 
@@ -292,12 +361,17 @@ def main() -> int:
         posters, image_urls, next_piece_by_parent = asyncio.run(load_from_db())
     except OSError as exc:
         # ต่อ DB ไม่ติดระดับเครือข่าย — precheck ผ่านถูกต้องแล้ว ที่พังคือ network
-        print(f"ต่อ database ไม่ได้: {exc}", file=sys.stderr)
+        print(
+            f"ต่อ database ไม่ได้ (target={args.target}): {exc}{hint}", file=sys.stderr
+        )
         return 1
     except (PostgresError, SQLAlchemyError) as exc:
-        # ‹INF-51 · มติ 2 GATE 1› ดู manual_entry.py — ทรงเดียวกัน (เส้นนี้ล็อก
-        # target="dev" ตายตัว ไม่มี --target ให้พิมพ์)
-        print(f"ต่อ database ไม่ได้: {type(exc).__name__}", file=sys.stderr)
+        # ‹INF-51 · มติ 2 GATE 1› พิมพ์แค่**ชื่อ exception** ไม่พิมพ์ {exc} เพราะข้อความ
+        # มีโอกาสฝัง username/connection string ตรง ๆ
+        print(
+            f"ต่อ database ไม่ได้ (target={args.target}): {type(exc).__name__}{hint}",
+            file=sys.stderr,
+        )
         return 1
     rows = build_sheet_rows(
         posters,
@@ -341,8 +415,8 @@ def main() -> int:
             print(f"      {p['id']}  {p.get('title') or ''}")
     if uncounted:
         print(
-            f"  ⚠️  ข้าม {len(uncounted)} ใบ — ยังไม่มีผลนับ (count_actual ว่างใน "
-            "manual-entry.csv หรือไม่มีแถวของใบนี้เลย) ไม่เข้าใบงาน (ADR-0024 INF-22 "
+            f"  ⚠️  ข้าม {len(uncounted)} ใบ — ยังไม่มีผลนับ (count_actual ว่างในไฟล์ "
+            "--counts หรือไม่มีแถวของใบนี้เลย) ไม่เข้าใบงาน (ADR-0024 INF-22 "
             "AC-1 — ห้ามรันก่อนมีผลการนับ):"
         )
         for p in sorted(uncounted, key=lambda p: p.get("title") or ""):
@@ -353,8 +427,8 @@ def main() -> int:
             "และ published (หรือ --all) (2) มีเกรดแล้ว (3) มีผลนับแล้ว\n"
             "นี่คือพฤติกรรมที่ถูกต้องถ้ายังไม่มีใครนับใบจริงเลย (ADR-0024 INF-22 AC-1) "
             "— ห้ามผ่อนด่านนี้เพื่อให้ใบงานไม่ว่าง\n"
-            "ขั้นต่อไป: เจ้าของนับใบจริงแล้วกรอก count_actual ใน manual-entry.csv "
-            "(เส้นที่ 3 — สร้างด้วย make_manual_sheet.py ถ้ายังไม่มี) ก่อน แล้วรัน "
+            "ขั้นต่อไป: เจ้าของนับใบจริงแล้วกรอก count_actual ในใบงาน manual (เส้นที่ 3 — "
+            "สร้างด้วย make_manual_sheet.py --target ... ถ้ายังไม่มี) ก่อน แล้วรัน "
             "make_split_sheet.py ใหม่"
         )
         return 0
@@ -362,7 +436,10 @@ def main() -> int:
         "\nขั้นต่อไป: หยิบใบจริงขึ้นมา แล้วกรอก **condition_grade · price · reason** "
         "ของชิ้นที่จะแตกออกมา ครบทั้งสามช่องพร้อมกัน (ไม่มีแนวคิด 'เติมทีหลัง')"
     )
-    print("\nจากนั้น ./venv/bin/python scripts/seed/split_entry.py  (dry-run ก่อนเสมอ)")
+    print(
+        "\nจากนั้น ./venv/bin/python scripts/seed/split_entry.py --counts <ไฟล์เดียวกัน>  "
+        "(dry-run ก่อนเสมอ)"
+    )
     return 0
 
 
