@@ -949,13 +949,39 @@ percent-encode (รหัสผ่านจริงมีโอกาสมี�
 
 ใช้ด่าน 8 ข้อและลำดับ dry-run → commit ของ §7.2 ทุกประการ — ที่ต่างมีแค่ข้อด้านล่าง
 
+0. **เตรียมใบงาน — generator ไม่เปิด `production`** (`make_manual_sheet.py` · `make_split_sheet.py`
+   รับ `--target dev|sit` เท่านั้น) ‹เพิ่ม 2026-12-21 หลังซ้อม SIT ของ INF-52 AC-7›
+   - **`--counts` ของ split** = ใบงาน manual **header เต็ม** (`make_manual_sheet.py --target sit --all`)
+     — ไฟล์ที่มีแค่ `poster_uuid,count_actual` ถูกปฏิเสธ ("ใบงานขาดคอลัมน์") · id ของแถว seed เป็น
+     uuid5 เท่ากันทุก environment จึงใช้ไฟล์จาก SIT ได้ (แถวที่เกิดจาก split/create เป็น uuid4 —
+     ใช้ข้าม environment ไม่ได้ · BL-162) · `count_actual` = **จำนวนชิ้นทั้งหมดของดีไซน์** รวมชิ้นของพ่อ
+     (A8 OD-2) เช่นมี 2 ใบ = `2` → ได้ลูก 1 แถว
+   - **ใบงาน split** — `piece_no` ต้องเป็น max(piece_no)+1 **ของ production** · 🔴 ห้ามสร้างจาก SIT
+     หลังซ้อมแล้ว: SIT มีลูกชิ้นที่ 2 อยู่แล้ว generator จะเติม `3` · เขียนเองได้ 7 คอลัมน์
+     (`parent_poster_uuid,parent_title,parent_image_url,piece_no,condition_grade,price,reason` ·
+     สองคอลัมน์ `parent_*` เว้นว่างได้) · พ่อที่ยังไม่ publish ต้องใส่ `--all` ตอนสร้างจาก generator
+   - **`--counts` ของเส้นที่ 5 เป็นคนละไฟล์กับของ split** — ตอนจะ `SIGN` แถวลูก/แถว create
+     `count_actual` ของแถวนั้น = `1` (ใช้ไฟล์ของ split ⇒ `UNKNOWN_COUNT`) · และแถวใหม่ **เซ็นไม่ได้จนกว่าจะมีรูป
+     FRONT** (`NO_FRONT_IMAGE` — INF-59) · ลูกจาก split ได้ `width_in`/`height_in`/`size_format` เป็น NULL
+     (OD-2) — เติมด้วยเส้นที่ 3 ก่อนเปิดขาย
+   - audit ของ split เขียนเฉพาะ `--target production` — ซ้อมบน SIT ไม่ได้ · create เขียน audit
+     บน dev/sit ด้วยเมื่อให้ `--audit-log` (ใช้ซ้อม replay guard ได้)
+
 1. **วางไฟล์ใน mounted directory เดียวกัน** — ใบงานทุกใบ (`split-entry-prod-*.csv`,
    `create-entry-prod-*.csv`) และไฟล์ `--counts` ของ split ไว้ที่
    **`${SCRIPTS_HOST_PATH}/seed/` บน host** แล้วอ้างด้วย path ฝั่งคอนเทนเนอร์
    `/app/scripts/seed/<ชื่อ>.csv` (เหตุผลเดียวกับ §7.3 ข้อ 3 — `/app/var/ops/` ไม่ใช่ทางเลือก)
    · `chmod 0600` ไฟล์ `--counts` · ห้าม copy ใหม่ระหว่าง dry-run กับ commit
 2. **backup**: split ใช้ `-t posters -t poster_splits -t poster_attribute_reviews -t poster_images`
-   (ต้องมี `poster_splits`) · create ใช้ชุดเดิมของ §7.2 ก็พอ
+   (ต้องมี `poster_splits`) · create ใช้ชุดเดิมของ §7.2 ก็พอ — คำสั่งเต็มของ split:
+
+   ```bash
+   docker exec posternung-production-db sh -c \
+     'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+      -t posters -t poster_splits -t poster_attribute_reviews -t poster_images \
+      -f "/backups/$(date -u +%Y%m%dT%H%M%SZ).dump"'
+   B1=$(docker exec posternung-production-db sh -c 'ls -t /backups | head -1'); echo "$B1"
+   ```
 3. **ก่อนทำใบงาน split — ตรวจ `is_unique` ของพ่อ (อ่านอย่างเดียว)**: พ่อที่ `is_unique = t`
    (เซ็นแล้ว) ถูกข้ามเสมอ (ADR-0024 D3) ชิ้นเพิ่มของพ่อแบบนั้นต้องไปเส้นที่ 9 ไม่ใช่เส้นที่ 6:
 
@@ -978,8 +1004,15 @@ percent-encode (รหัสผ่านจริงมีโอกาสมี�
      --file /app/scripts/seed/split-entry-prod-<รอบ>.csv \
      --counts /app/scripts/seed/manual-entry-prod-<รอบ>.csv \
      --audit-log /app/var/ops/audit/split.jsonl
-   # … --commit --plan-hash <จาก dry-run> --backup-ref /app/var/ops/backups/<ไฟล์> --reviewed-at <…>
-   #   ตามข้อ 2–3 ของ §7.2 (TOTP รอบใหม่ · --file/--counts เดิมเป๊ะ)
+   # commit (TOTP รอบใหม่ · --file/--counts เดิมเป๊ะ · H1 = plan-hash จาก dry-run · B1 จากข้อ 2):
+   docker exec -it posternung-production-app \
+     python scripts/seed/poster_ops.py split apply \
+     --target production --actor <อีเมลแอดมิน google> \
+     --file /app/scripts/seed/split-entry-prod-<รอบ>.csv \
+     --counts /app/scripts/seed/manual-entry-prod-<รอบ>.csv \
+     --audit-log /app/var/ops/audit/split.jsonl \
+     --commit --plan-hash "$H1" --backup-ref "/app/var/ops/backups/$B1" \
+     --reviewed-at <เวลาที่ตัดสิน ISO-8601 +07:00 — ต้องไม่อยู่ในอนาคต>
    ```
 
 5. **create — dry-run แล้ว commit** (เขียน `create-entry-prod-<รอบ>.csv` เอง 5 คอลัมน์ ·
@@ -991,7 +1024,14 @@ percent-encode (รหัสผ่านจริงมีโอกาสมี�
      --target production --actor <อีเมลแอดมิน google> \
      --file /app/scripts/seed/create-entry-prod-<รอบ>.csv \
      --audit-log /app/var/ops/audit/create.jsonl
-   # … --commit --plan-hash <…> --backup-ref <…> --reviewed-at <…> ตาม §7.2
+   # commit — create ไม่มี --reviewed-by และไม่มี --counts (ใส่แล้ว argparse ปฏิเสธ):
+   docker exec -it posternung-production-app \
+     python scripts/seed/poster_ops.py create apply \
+     --target production --actor <อีเมลแอดมิน google> \
+     --file /app/scripts/seed/create-entry-prod-<รอบ>.csv \
+     --audit-log /app/var/ops/audit/create.jsonl \
+     --commit --plan-hash "$H2" --backup-ref "/app/var/ops/backups/$B2" \
+     --reviewed-at <เวลาที่ตัดสิน ISO-8601 +07:00>
    ```
 
    ถ้า audit log มี `intent` ของไฟล์นี้ที่ไม่มี `committed`/`failed` ตามหลัง create จะ
