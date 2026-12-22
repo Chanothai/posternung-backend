@@ -32,6 +32,13 @@ class OrderStatus(str, Enum):
     REFUNDED = "REFUNDED"
 
 
+class PaymentStatus(str, Enum):
+    AWAITING = "AWAITING"
+    CLAIMED = "CLAIMED"
+    VERIFIED = "VERIFIED"
+    REJECTED = "REJECTED"
+
+
 class ReservationResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -80,3 +87,35 @@ class OrderResponse(BaseModel):
     total_amount: Decimal
     item_title: str = Field(max_length=255)
     created_at: datetime
+
+
+class OrderListItem(BaseModel):
+    """แถวหนึ่งของ `GET /orders` (SCR-09 · ADR-0035 A7)
+
+    🔴 ไม่มีที่อยู่ · commission · payout · ผู้ตัดสินสลิป โดยตั้งใจ (ADR-0020 D5 ชั้น ก)
+    ห้ามเพิ่มฟิลด์เข้ามาที่นี่ — มีเทส closed-world ของ key ทั้งชุดล็อกไว้
+    ทุกฟิลด์ required (บางตัว nullable) ตรงกับ contract
+    """
+
+    id: uuid.UUID
+    order_no: str = Field(max_length=20)
+    poster_id: uuid.UUID
+    status: OrderStatus
+    total_amount: Decimal
+    item_title: str = Field(max_length=255)
+    item_thumbnail_url: str | None
+    created_at: datetime
+    payment_due_at: datetime | None
+    is_payment_overdue: bool
+    payment_status: PaymentStatus | None
+    cancellation_reason: str | None
+    carrier: str | None = Field(max_length=80)
+    tracking_no: str | None = Field(max_length=80)
+    shipped_at: datetime | None
+
+
+class PaginatedOrderList(BaseModel):
+    items: list[OrderListItem]
+    total: int
+    limit: int
+    offset: int

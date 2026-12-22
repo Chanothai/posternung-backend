@@ -137,6 +137,10 @@ def _admin_ops_argv(target: str) -> list[str]:
     ]
 
 
+def _create_entry_argv(target: str) -> list[str]:
+    return ["create_entry.py", "--target", target]
+
+
 LANE_ARGV = {
     "manual_entry": _manual_entry_argv,
     "correction_entry": _correction_entry_argv,
@@ -147,6 +151,7 @@ LANE_ARGV = {
     "order_ops": _order_ops_argv,
     "seller_ops": _seller_ops_argv,
     "admin_ops": _admin_ops_argv,
+    "create_entry": _create_entry_argv,
 }
 
 # closed-world — เส้นที่แปดในอนาคตที่ไม่มี spec ในนี้ต้องทำให้ import พังทันที

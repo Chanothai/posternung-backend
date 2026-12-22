@@ -414,8 +414,21 @@ def _install_split_sheet_cli(
     monkeypatch.setattr(mod, "_load_env", lambda _target: None)
     monkeypatch.setenv("DATABASE_URL", DEV_URL_FOR_MAIN)
     monkeypatch.setattr(mod, "load_from_db", fake_load_from_db)
+    # 🔴 INF-52 (A8-D4) — `--counts` ไม่มี default · ทุกเทสในหมวดนี้เขียนไฟล์ผลนับไว้ข้าง
+    # `out_path` ชื่อ manual-entry.csv · แหล่งผลนับคือ **อาร์กิวเมนต์ที่ส่งเข้า main()**
+    # ไม่ใช่ค่าคงที่ของโมดูล (ก่อนหน้านี้เทสเหล่านี้ monkeypatch `DEFAULT_MANUAL_CSV`)
+    counts_path = out_path.parent / "manual-entry.csv"
     monkeypatch.setattr(
-        sys, "argv", ["make_split_sheet.py", "--out", str(out_path), *argv]
+        sys,
+        "argv",
+        [
+            "make_split_sheet.py",
+            "--out",
+            str(out_path),
+            "--counts",
+            str(counts_path),
+            *argv,
+        ],
     )
 
 
@@ -436,7 +449,6 @@ def test_main_excludes_an_uncounted_poster_from_the_written_sheet(
     out_path = tmp_path / "split-sheet.csv"
     manual_csv = tmp_path / "manual-entry.csv"
     _write_manual_csv(manual_csv, [{"poster_uuid": str(PID), "count_actual": ""}])
-    monkeypatch.setattr(mod, "DEFAULT_MANUAL_CSV", manual_csv)
 
     _install_split_sheet_cli(monkeypatch, out_path, [_db_row(id=PID)])
 
@@ -456,7 +468,6 @@ def test_main_passes_the_counted_set_of_this_very_run_not_a_constant(
     out_path = tmp_path / "split-sheet.csv"
     manual_csv = tmp_path / "manual-entry.csv"
     _write_manual_csv(manual_csv, [{"poster_uuid": str(PID2), "count_actual": "3"}])
-    monkeypatch.setattr(mod, "DEFAULT_MANUAL_CSV", manual_csv)
 
     seen: list[set | None] = []
     real_build_sheet_rows = mod.build_sheet_rows
@@ -484,7 +495,6 @@ def test_a_counted_poster_still_reaches_the_written_sheet(
     out_path = tmp_path / "split-sheet.csv"
     manual_csv = tmp_path / "manual-entry.csv"
     _write_manual_csv(manual_csv, [{"poster_uuid": str(PID), "count_actual": "2"}])
-    monkeypatch.setattr(mod, "DEFAULT_MANUAL_CSV", manual_csv)
 
     _install_split_sheet_cli(monkeypatch, out_path, [_db_row(id=PID)])
 
@@ -513,7 +523,6 @@ def test_main_passes_the_next_piece_of_this_very_run_not_a_constant(
     out_path = tmp_path / "split-sheet.csv"
     manual_csv = tmp_path / "manual-entry.csv"
     _write_manual_csv(manual_csv, [{"poster_uuid": str(PID), "count_actual": "9"}])
-    monkeypatch.setattr(mod, "DEFAULT_MANUAL_CSV", manual_csv)
 
     seen: list[dict | None] = []
     real_build_sheet_rows = mod.build_sheet_rows
@@ -541,7 +550,6 @@ def test_main_writes_the_next_piece_value_into_the_sheet(
     out_path = tmp_path / "split-sheet.csv"
     manual_csv = tmp_path / "manual-entry.csv"
     _write_manual_csv(manual_csv, [{"poster_uuid": str(PID), "count_actual": "9"}])
-    monkeypatch.setattr(mod, "DEFAULT_MANUAL_CSV", manual_csv)
 
     _install_split_sheet_cli(
         monkeypatch, out_path, [_db_row(id=PID)], next_piece_by_parent={PID: 6}
@@ -732,7 +740,9 @@ async def test_load_from_db_scopes_max_piece_per_parent(
 
 
 def _argv(out: str) -> list[str]:
-    return ["make_split_sheet.py", "--out", out]
+    # `load_counted_parent_ids` ถูก patch ใน `_no_counted_parent_ids()` — ไฟล์ --counts
+    # ไม่ถูกเปิดจริง
+    return ["make_split_sheet.py", "--out", out, "--counts", out + ".counts"]
 
 
 def _no_counted_parent_ids(monkeypatch: pytest.MonkeyPatch) -> None:

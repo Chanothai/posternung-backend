@@ -7,18 +7,61 @@
 
 import uuid
 from datetime import datetime
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import BigInteger, Integer, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.enums import PaymentStatus
 from app.models.order import TERMINAL_ORDER_STATUSES, Order, OrderStatusHistory
+from app.models.payment import Payment
+from app.models.reservation import Reservation
 
 # ADR-0033 D6 · ADR-0032 D5 — `order_no` ใช้ **วันที่ไทย** ไม่ใช่วันที่ UTC
 # (ต่างกันจริงช่วง 17:00–23:59 UTC ซึ่งเทสที่รันกลางวันจับไม่ได้)
 BANGKOK = ZoneInfo("Asia/Bangkok")
 
 ORDER_NO_PREFIX = "PN"
+
+
+class OrderListRow(NamedTuple):
+    order: Order
+    reservation_expires_at: datetime | None
+    latest_payment_status: PaymentStatus | None
+
+
+async def list_for_buyer(
+    session: AsyncSession, buyer_id: uuid.UUID, *, limit: int, offset: int
+) -> tuple[list[OrderListRow], int]:
+    """ออร์เดอร์ของผู้ซื้อคนเดียว เรียงใหม่สุดก่อน + จำนวนทั้งหมด — **อ่านอย่างเดียว ไม่ล็อก**
+
+    `expires_at` มาจาก `reservations` ผ่าน `orders.reservation_id` (outer join —
+    `reservation_id` เป็น NULL ได้) · สถานะ payment คือแถว **ล่าสุด** ของออร์เดอร์
+    (`created_at desc, id desc`) เพราะหนึ่งออร์เดอร์มีหลายแถวได้ · ไม่อ่านนาฬิกาที่นี่
+    — การตัดสิน "เลยกำหนด" เป็นของ service (ADR-0035 A7-D3)
+    """
+    latest_payment_status = (
+        select(Payment.status)
+        .where(Payment.order_id == Order.id)
+        .order_by(Payment.created_at.desc(), Payment.id.desc())
+        .limit(1)
+        .correlate(Order)
+        .scalar_subquery()
+    )
+    stmt = (
+        select(Order, Reservation.expires_at, latest_payment_status)
+        .outerjoin(Reservation, Reservation.id == Order.reservation_id)
+        .where(Order.buyer_id == buyer_id)
+        .order_by(Order.created_at.desc(), Order.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    rows = (await session.execute(stmt)).all()
+    total = await session.scalar(
+        select(func.count()).select_from(Order).where(Order.buyer_id == buyer_id)
+    )
+    return [OrderListRow(*r) for r in rows], total or 0
 
 
 async def get_for_update(session: AsyncSession, order_id: uuid.UUID) -> Order | None:

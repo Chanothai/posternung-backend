@@ -43,9 +43,11 @@ from scripts.admins import admin_ops as admin_ops_mod
 from scripts.sellers import seller_ops as seller_ops_mod
 from scripts.seed import _shared
 from scripts.seed import apply_suggestions as suggest_mod
+from scripts.seed import create_entry as create_mod
 from scripts.seed import correction_entry as correction_mod
 from scripts.seed import make_correction_sheet as make_correction_sheet_mod
 from scripts.seed import make_manual_sheet as make_manual_sheet_mod
+from scripts.seed import make_split_sheet as make_split_sheet_mod
 from scripts.seed import manual_entry as manual_mod
 from scripts.seed import photo_entry as photo_mod
 from scripts.seed import reference_entry as reference_mod
@@ -64,7 +66,19 @@ from scripts.seed._shared import PrecheckError, assert_not_in_the_future
 # ไม่ใช่มีเทสแยกของตัวเอง› เส้นใหม่เข้าที่นี่ **ก่อน** เทสของตัวเองเสียอีก เพราะ
 # `test_every_script_that_accepts_reviewed_at_is_in_LANES` จะแดงทันทีที่ไฟล์ถูกสร้าง
 # — นั่นคือมันทำงานถูก ไม่ใช่ต้องผ่อน
-LANES = (suggest_mod, manual_mod, reference_mod, correction_mod, split_mod, sold_mod)
+# ‹เพิ่ม `create_entry` 2026-12-21 · INF-52 (ADR-0015 A8-D5)› เส้นที่ 9 — รับ `--reviewed-at`
+# (ใช้เป็น `approved_at` ของแถวใหม่) แต่ **ไม่รับ `--reviewed-by`** จึงไม่อยู่ใน `SHEET_LANES`
+# ด้านล่าง (สองเทส CLI ของหมวดนั้นป้อน `--reviewed-by`) — มีเทสเทียบเท่าของตัวเองที่
+# `tests/unit/test_create_entry.py`
+LANES = (
+    suggest_mod,
+    manual_mod,
+    reference_mod,
+    correction_mod,
+    split_mod,
+    sold_mod,
+    create_mod,
+)
 LANE_IDS = tuple(m.__name__.rsplit(".", 1)[-1] for m in LANES)
 
 # ห้าเส้นที่มีใบงาน CSV จริง (ต่างจาก `LANES` ที่ตอนนี้รวม `sold_entry` ที่ไม่มีใบงาน
@@ -622,6 +636,14 @@ SHEETS = (
         "parent_poster_uuid",
         "reason",
     ),
+    # ‹INF-52› เส้นที่ 9 — ไม่มีคอลัมน์ระบุตัวใบ (แถวใหม่ไม่มี id) ใช้ `price` รับค่าเติม
+    # ส่วนช่องข้อความอิสระคือ `title`
+    (
+        create_mod.read_sheet,
+        create_mod.CREATE_SHEET_COLUMNS,
+        "price",
+        "title",
+    ),
 )
 SHEET_IDS = (
     "apply_suggestions",
@@ -629,6 +651,7 @@ SHEET_IDS = (
     "reference_entry",
     "correction_entry",
     "split_entry",
+    "create_entry",
 )
 
 
@@ -734,6 +757,8 @@ TARGET_GUARD_LANES = (
     seller_ops_mod,
     # ‹เพิ่ม INF-55 · ADR-0015 A7-D2› `scripts/admins/admin_ops.py` — lane "admin"
     admin_ops_mod,
+    # ‹เพิ่ม INF-52 · ADR-0015 A8-D5› `scripts/seed/create_entry.py` — เส้นที่ 9 · lane "create"
+    create_mod,
 )
 TARGET_GUARD_IDS = tuple(m.__name__.rsplit(".", 1)[-1] for m in TARGET_GUARD_LANES)
 
@@ -748,7 +773,14 @@ TARGET_GUARD_IDS = tuple(m.__name__.rsplit(".", 1)[-1] for m in TARGET_GUARD_LAN
 # ‹เพิ่ม `make_correction_sheet_mod` 2026-09-27 · INF-50 — ทรงเดียวกับ
 # `make_manual_sheet_mod` เป๊ะ (อ่านอย่างเดียว · choices literal dev/sit · ไม่มี
 # production_gate())›
-SHEET_TARGET_LANES = (make_manual_sheet_mod, make_correction_sheet_mod)
+# ‹เพิ่ม `make_split_sheet_mod` 2026-12-21 · INF-52 AC-4 · ปิด BL-165 — เดิมผูก dev ตายตัว
+# (`assert_target_database(url, "dev")`) ตอนนี้รับ `--target dev|sit` ทรงเดียวกับสองตัวบน
+# (อ่านอย่างเดียว · choices literal · ไม่มี production_gate())›
+SHEET_TARGET_LANES = (
+    make_manual_sheet_mod,
+    make_correction_sheet_mod,
+    make_split_sheet_mod,
+)
 SHEET_TARGET_IDS = tuple(m.__name__.rsplit(".", 1)[-1] for m in SHEET_TARGET_LANES)
 
 # assert_target()/_load_env() ใช้ด่านเดียวกันทั้งสองหมวด (เขียนได้กับอ่านอย่างเดียว) —

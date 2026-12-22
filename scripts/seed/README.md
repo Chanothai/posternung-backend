@@ -100,8 +100,9 @@ docker ps --format '{{.Names}}\t{{.Ports}}'    # port 5432 publish ออกม�
 | `reference_entry.py` | **UPDATE** `reference_url`/`reference_note` + `verification_status` ที่ derive เอง (ADR-0014 Amendment 3) | ✅ เขียน | `./venv/bin/python` |
 | `make_correction_sheet.py` | ใบงานให้คนตรวจซ้ำแล้วแก้ค่าที่ผิด (อ่าน DB) — `--target dev\|sit` (INF-50) | อ่านอย่างเดียว | `./venv/bin/python` (`sit` → `docker exec posternung-sit-app`) |
 | `correction_entry.py` | **ทับ** `condition_grade`/`is_unique` พร้อมเหตุผลต่อค่า (ADR-0010 Amendment 2026-08-09) — `--counts <path>` บังคับเมื่อมีแถว SIGN (INF-50) | ✅ เขียน | `./venv/bin/python` |
-| `make_split_sheet.py` | ใบงานให้คนกรอกเกรด/ราคา/เหตุผลของชิ้นที่จะแตกออกจากแถวพ่อ (อ่าน DB) | อ่านอย่างเดียว | `./venv/bin/python` |
-| `split_entry.py` | **INSERT** แถวลูกใหม่ + แถว `poster_splits` คู่กัน (ADR-0024 · INF-22) | ✅ เขียน | `./venv/bin/python` |
+| `make_split_sheet.py` | ใบงานให้คนกรอกเกรด/ราคา/เหตุผลของชิ้นที่จะแตกออกจากแถวพ่อ (อ่าน DB) — `--target dev\|sit` · `--counts` บังคับ ไม่มี default (INF-52) | อ่านอย่างเดียว | `./venv/bin/python` (`sit` → `docker exec posternung-sit-app`) |
+| `split_entry.py` | **INSERT** แถวลูกใหม่ + แถว `poster_splits` คู่กัน (ADR-0024 · INF-22) — `--target production` เปิดแล้ว · `--counts` บังคับเมื่อมีแถวที่กรอก (INF-52 A8) | ✅ เขียน | `./venv/bin/python` |
+| `create_entry.py` | **INSERT** แถว `posters` อิสระ ไม่มีพ่อ (เส้นที่ 9 · ADR-0015 A8 · INF-52) — ไม่มีตัวสร้างใบงาน | ✅ เขียน | `./venv/bin/python` |
 | `sold_entry.py` | เรียก `poster_service.mark_sold()` — **UPDATE** `status`→`sold` + `sold_at` (ADR-0025 · INF-24, **ไม่เขียน ORM ตรง**) | ✅ เขียน | `./venv/bin/python` |
 | `photo_entry.py` | **INSERT** `poster_images` จากโฟลเดอร์รูปในเครื่อง + อัปโหลดขึ้น R2 (ADR-0026 · INF-27) | ✅ เขียน | `./venv/bin/python` |
 | `poster_ops.py` | **ไม่ทำอะไรเอง** — เรียกสคริปต์ข้างบนตามชื่อ lane (INF-26 · ดูหัวข้อถัดไป) | ผ่านตัวที่มันเรียก | `./venv/bin/python` |
@@ -158,7 +159,7 @@ input ต้นทาง (`posters-seed.csv` · `images-manifest.csv`) ไม่
 **ตัวเดียวที่เรียกผ่านประตูนี้ไม่ได้โดยตั้งใจ:** `ai_suggest.py` — รันด้วย **venv คนละตัว**
 (§1) ถ้าเรียกจากที่นี่จะได้ interpreter ผิดตัวแบบเงียบ ๆ · `--help` บอกเหตุผลไว้ด้วย
 
-## 5. แปดเส้นทางของข้อมูลโปสเตอร์ — คนละแหล่ง คนละกฎ (ADR-0015 D1 · ADR-0024 D2 · ADR-0025 · ADR-0026)
+## 5. เก้าเส้นทางของข้อมูลโปสเตอร์ — คนละแหล่ง คนละกฎ (ADR-0015 D1 · ADR-0024 D2 · ADR-0025 · ADR-0026)
 
 **แบ่งเส้นด้วย *แหล่งของค่า* ไม่ใช่ *ใครเป็นคนกรอก*** — เส้นที่ 3 กับเส้นที่ 4 เป็นคน
 คนเดียวกันและดูรูปชุดเดียวกัน แต่ค่ามาจากคนละที่ (จับใบจริง ↔ เปิดเว็บอ้างอิง)
@@ -506,9 +507,10 @@ operator เปลี่ยนจากสองจังหวะเป็น�
 ### เส้นที่ 6 — แตกแถวพ่อที่แทนของหลายชิ้นออกเป็นแถวลูกใหม่ (ADR-0024 · INF-22/INF-25)
 
 ```bash
-./venv/bin/python scripts/seed/make_split_sheet.py       # → หยิบใบจริงมากรอกเกรด/ราคา/เหตุผล
-./venv/bin/python scripts/seed/split_entry.py                        # dry-run
-./venv/bin/python scripts/seed/split_entry.py --commit \
+./venv/bin/python scripts/seed/make_split_sheet.py \
+    --counts scripts/seed/manual-entry.csv                            # → หยิบใบจริงมากรอกเกรด/ราคา/เหตุผล (--counts ไม่มี default · INF-52)
+./venv/bin/python scripts/seed/split_entry.py --counts scripts/seed/manual-entry.csv   # dry-run
+./venv/bin/python scripts/seed/split_entry.py --counts scripts/seed/manual-entry.csv --commit \
     --reviewed-by <ชื่อคุณ> \
     --reviewed-at <เวลาที่คุณตัดสิน ISO-8601 พร้อม timezone>
 ```
@@ -631,6 +633,47 @@ code เป็นสัญญาณ "รันซ้ำ/ไม่มีอะไ
   ไปแล้วระหว่างที่ใบงานค้างอยู่) → **ข้ามเฉพาะแถว พร้อมรายงาน** ไม่ทำทั้งไฟล์พัง
   (ต่างจากรูปแบบผิดซึ่งทำทั้งไฟล์พัง — ตัดสินใจตามธรรมเนียมเดิม: ปัญหาที่ตัวไฟล์ =
   ทั้งไฟล์ · ปัญหาที่ต้องรู้สถานะ DB สด ๆ = ข้ามเฉพาะแถว)
+
+#### เส้นที่ 6 บน production + `--counts` (ADR-0015 Amendment 8 · INF-52)
+
+`make_split_sheet.py --target dev|sit` (ปิด BL-165) และ `--counts <path>` **ไม่มี default**
+(ปิด BL-168 — เดิมชี้ `manual-entry.csv` ของ dev เงียบ ๆ) · `split_entry.py` ตอนนี้
+รับ `--target production` ผ่านด่าน 8 ข้อ (§7) โดย:
+
+- **`--counts` บังคับเมื่อมีแถวที่กรอก** และถูกผูกเข้า plan-hash (④) — เปลี่ยนผลนับ
+  แม้ไฟล์ใบงานเท่าเดิม = hash เปลี่ยน · ผ่านด่าน provenance เดียวกับเส้นที่ 5 (ทุก
+  `poster_uuid` ที่มีผลนับต้องมีอยู่ใน DB ของ target นี้) · ให้ `--counts` โดยไม่มีแถวที่กรอก = ปฏิเสธ
+- `reviewed_by` = อีเมลของ `--actor` (ห้ามส่ง `--reviewed-by` บน production)
+- audit สามจังหวะ intent → committed/failed · **id ของแถวลูกที่สร้างพิมพ์ออกจอหลัง commit
+  และอยู่ใน record `committed` (`created_poster_ids`)** — plan-hash **ไม่ผูก id ลูก** (uuid4 ออกตอน commit)
+- แถวพ่อไม่ถูกแตะ · **พ่อที่ `is_unique = t` ยังถูกข้าม** (ADR-0024 D3 ไม่ขยับ) — ชิ้นเพิ่มของ
+  พ่อที่เซ็นแล้วไปเส้นที่ 9 ด้านล่าง
+
+### เส้นที่ 9 — สร้างแถวโปสเตอร์ใหม่ที่ไม่มีแถวใดแทนอยู่ (ADR-0015 Amendment 8 · INF-52)
+
+```bash
+# เขียน scripts/seed/create-entry.csv เอง — header: title,price,condition_grade,width_in,height_in
+./venv/bin/python scripts/seed/create_entry.py                       # dry-run
+./venv/bin/python scripts/seed/create_entry.py --commit \
+    --reviewed-at <เวลาที่คุณตัดสิน ISO-8601 พร้อม timezone>
+```
+
+ใช้กับ **ของที่ไม่มีแถวแทนอยู่เลย** (เช่น ดีไซน์ที่สองของหนังเรื่องเดียวกัน) · INSERT
+`posters` อย่างเดียว — ไม่มีพ่อ ไม่เขียน `poster_splits`/`poster_images` ไม่ UPDATE แถวใด
+
+| | |
+|---|---|
+| ใบงาน | allowlist ปิด 5 คอลัมน์ `title · price · condition_grade · width_in · height_in` — คอลัมน์อื่น (`id`/`seller_id`/`status`/`is_unique`/`size_format`) ถูกปฏิเสธทั้งไฟล์ · `width_in`/`height_in` ต้องมาคู่กัน |
+| `id` | `uuid4()` ออกตอน `--commit` — พิมพ์ออกจอและลงบรรทัด `committed` ของ audit (ส่งต่อให้ INF-59 / เส้นที่ 5) |
+| `seller_id` | house seller ตายตัวในโค้ด ไม่ใช่คอลัมน์ในใบงาน |
+| `size_format` | derive จาก `width_in`/`height_in` ด้วย `derive_size_format()` ตัวเดียว |
+| `approved_at` / `approved_by` | `--reviewed-at` / actor ที่ผ่านด่านบน production (dev/sit: `approved_by` เป็น NULL) |
+| ไม่เขียน | `status` · `is_unique` · `needs_review` (server_default) · `verified_at` · `published_at` = NULL ⇒ **แถวใหม่ยังไม่ขึ้นขาย** ต้องผ่านเส้นที่ 5 (เซ็น) และเส้นรูปแยกรอบก่อน |
+| กันรันซ้ำ | ถ้าให้ `--audit-log` (บังคับบน production) ปฏิเสธเมื่อมี record `committed` ของ lane `create` บน target เดียวกันที่ `file_sha256` เท่ากัน · ⚠️ พึ่ง audit log — log หาย = ด่านหาย |
+| dry-run | พิมพ์จำนวนแถวเดิมใน DB ที่ `title` ตรงกัน (ไม่สนตัวพิมพ์/ช่องว่างหัวท้าย) — **ไม่ใช่เหตุปฏิเสธ** |
+
+production: `poster_ops.py create apply --target production --actor <อีเมล> --audit-log … --backup-ref …`
+ตามขั้นของ §7.2 ทุกประการ (ใช้ `--actor` ไม่มี `--reviewed-by`)
 
 ### เส้นที่ 7 — บันทึกการขายนอกระบบ (ADR-0025 · INF-24)
 
@@ -786,13 +829,14 @@ photos/3f2a8c91-…/  front.jpg  front-02.jpg  back.jpg  defect-01.jpg  defect-0
 
 ## 7. `--target production` — ด่าน 8 ข้อของ ADR-0015 Amendment 3 (INF-44)
 
-🔴 **เปิดแล้วเฉพาะ `manual_entry.py` · `correction_entry.py` · `scripts/sellers/seller_ops.py` ·
+🔴 **เปิดแล้วเฉพาะ `manual_entry.py` · `correction_entry.py` · `split_entry.py` · `create_entry.py`
+(สองตัวหลัง: ADR-0015 Amendment 8 / INF-52 — §5 เส้นที่ 6 และ 9) · `scripts/sellers/seller_ops.py` ·
 `scripts/admins/admin_ops.py`** (เซตจริงอ่านจาก `PRODUCTION_LANES` ใน `scripts/_production_gate.py` ·
 lane `seller` เปิดโดย ADR-0015 Amendment 6 / INF-47 — คำสั่งอยู่ที่ `scripts/sellers/README.md` · lane `admin`
 เปิดโดย ADR-0015 Amendment 7 / INF-55 — คำสั่งอยู่ที่ `scripts/admins/README.md` · ทั้งสองไม่ใช่ §7.2) — เส้นอื่นรับ `--target production` ผ่าน argparse
 ได้เหมือนเดิม แต่ถูกปฏิเสธทันทีที่ `run()` เรียก `production_gate()` เพราะชื่อเส้นไม่อยู่
 ใน `PRODUCTION_LANES` เปิดเส้นถัดไป = เพิ่มชื่อเข้าเซตนั้นบรรทัดเดียว **พร้อม AC ของ
-ตัวเอง** (`order_ops` → `SCR-08` · `reference`/`split`/`sold`/`photo` → เปิดทีละเส้น
+ตัวเอง** (`order_ops` → `SCR-08` · `reference`/`sold`/`photo` → เปิดทีละเส้น
 เมื่อมี AC — `photo` ติด `BL-153`)
 
 **ด่าน 8 ข้อ (บังคับทั้ง dry-run และ commit เว้นที่ระบุ commit เท่านั้น):**
@@ -848,6 +892,8 @@ docker exec posternung-production-db sh -c \
   'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
    -t posters -t poster_attribute_reviews -t poster_images \
    -f "/backups/$(date -u +%Y%m%dT%H%M%SZ).dump"'
+# 🔴 เส้นที่ 6 (split) เขียน `poster_splits` ด้วย — รอบ split ต้องเพิ่ม `-t poster_splits`
+# ไม่งั้น backup ไม่ครอบแถวที่จะเกิด (ดู §7.4) · เส้นที่ 9 (create) เขียนแค่ `posters`
 
 # 2. dry-run — จด plan-hash ที่พิมพ์ออกมา (พิมพ์ก็ต่อเมื่อผ่านด่าน ①②③⑥⑧ แล้วเท่านั้น
 # — ถ้า TOTP/actor ผิด จะไม่เห็น plan-hash เลย)
@@ -898,6 +944,108 @@ percent-encode (รหัสผ่านจริงมีโอกาสมี�
 เทียบ ไม่ได้ใช้ป้ายนี้ตัดสินอะไรเลย สิ่งที่เปลี่ยนแค่ **สิ่งที่พิมพ์ให้คนอ่าน** — ถ้าเจอ
 ป้ายนี้ระหว่างรันจริง ให้ตรวจสอบด้วยความยาว/ส่วนอื่นของ url แทน อย่าพยายามแก้ให้ป้าย
 "สวย" ขึ้นด้วยการ log DATABASE_URL ดิบ (security-baseline §2)
+
+### 7.4 เส้นที่ 6 (split) และเส้นที่ 9 (create) บน production (ADR-0015 Amendment 8 · INF-52)
+
+ใช้ด่าน 8 ข้อและลำดับ dry-run → commit ของ §7.2 ทุกประการ — ที่ต่างมีแค่ข้อด้านล่าง
+
+0. **เตรียมใบงาน — generator ไม่เปิด `production`** (`make_manual_sheet.py` · `make_split_sheet.py`
+   รับ `--target dev|sit` เท่านั้น) ‹เพิ่ม 2026-12-21 หลังซ้อม SIT ของ INF-52 AC-7›
+   - **`--counts` ของ split** = ใบงาน manual **header เต็ม** (`make_manual_sheet.py --target sit --all`)
+     — ไฟล์ที่มีแค่ `poster_uuid,count_actual` ถูกปฏิเสธ ("ใบงานขาดคอลัมน์") · id ของแถว seed เป็น
+     uuid5 เท่ากันทุก environment จึงใช้ไฟล์จาก SIT ได้ (แถวที่เกิดจาก split/create เป็น uuid4 —
+     ใช้ข้าม environment ไม่ได้ · BL-162) · `count_actual` = **จำนวนชิ้นทั้งหมดของดีไซน์** รวมชิ้นของพ่อ
+     (A8 OD-2) เช่นมี 2 ใบ = `2` → ได้ลูก 1 แถว
+   - **ใบงาน split** — `piece_no` ต้องเป็น max(piece_no)+1 **ของ production** · 🔴 ห้ามสร้างจาก SIT
+     หลังซ้อมแล้ว: SIT มีลูกชิ้นที่ 2 อยู่แล้ว generator จะเติม `3` · เขียนเองได้ 7 คอลัมน์
+     (`parent_poster_uuid,parent_title,parent_image_url,piece_no,condition_grade,price,reason` ·
+     สองคอลัมน์ `parent_*` เว้นว่างได้) · พ่อที่ยังไม่ publish ต้องใส่ `--all` ตอนสร้างจาก generator
+   - **`--counts` ของเส้นที่ 5 เป็นคนละไฟล์กับของ split** — ตอนจะ `SIGN` แถวลูก/แถว create
+     `count_actual` ของแถวนั้น = `1` (ใช้ไฟล์ของ split ⇒ `UNKNOWN_COUNT`) · และแถวใหม่ **เซ็นไม่ได้จนกว่าจะมีรูป
+     FRONT** (`NO_FRONT_IMAGE` — INF-59) · ลูกจาก split ได้ `width_in`/`height_in`/`size_format` เป็น NULL
+     (OD-2) — เติมด้วยเส้นที่ 3 ก่อนเปิดขาย
+   - audit ของ split เขียนเฉพาะ `--target production` — ซ้อมบน SIT ไม่ได้ · create เขียน audit
+     บน dev/sit ด้วยเมื่อให้ `--audit-log` (ใช้ซ้อม replay guard ได้)
+
+1. **วางไฟล์ใน mounted directory เดียวกัน** — ใบงานทุกใบ (`split-entry-prod-*.csv`,
+   `create-entry-prod-*.csv`) และไฟล์ `--counts` ของ split ไว้ที่
+   **`${SCRIPTS_HOST_PATH}/seed/` บน host** แล้วอ้างด้วย path ฝั่งคอนเทนเนอร์
+   `/app/scripts/seed/<ชื่อ>.csv` (เหตุผลเดียวกับ §7.3 ข้อ 3 — `/app/var/ops/` ไม่ใช่ทางเลือก)
+   · `chmod 0600` ไฟล์ `--counts` · ห้าม copy ใหม่ระหว่าง dry-run กับ commit
+2. **backup**: split ใช้ `-t posters -t poster_splits -t poster_attribute_reviews -t poster_images`
+   (ต้องมี `poster_splits`) · create ใช้ชุดเดิมของ §7.2 ก็พอ — คำสั่งเต็มของ split:
+
+   ```bash
+   docker exec posternung-production-db sh -c \
+     'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+      -t posters -t poster_splits -t poster_attribute_reviews -t poster_images \
+      -f "/backups/$(date -u +%Y%m%dT%H%M%SZ).dump"'
+   B1=$(docker exec posternung-production-db sh -c 'ls -t /backups | head -1'); echo "$B1"
+   ```
+3. **ก่อนทำใบงาน split — ตรวจ `is_unique` ของพ่อ (อ่านอย่างเดียว)**: พ่อที่ `is_unique = t`
+   (เซ็นแล้ว) ถูกข้ามเสมอ (ADR-0024 D3) ชิ้นเพิ่มของพ่อแบบนั้นต้องไปเส้นที่ 9 ไม่ใช่เส้นที่ 6:
+
+   ```bash
+   docker exec -i posternung-production-db sh -c \
+     'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -v ON_ERROR_STOP=1' <<'SQL'
+   SET default_transaction_read_only = on;
+   SELECT id, title, is_unique, condition_grade
+     FROM posters WHERE id IN ('<parent-uuid-1>', '<parent-uuid-2>');
+   SQL
+   ```
+
+4. **split — dry-run แล้ว commit** (`--counts` บังคับเมื่อมีแถวที่กรอก และถูกผูกเข้า plan-hash ·
+   ไม่ใส่ `--reviewed-by` — `reviewed_by` คืออีเมลของ `--actor`):
+
+   ```bash
+   docker exec -it posternung-production-app \
+     python scripts/seed/poster_ops.py split apply \
+     --target production --actor <อีเมลแอดมิน google> \
+     --file /app/scripts/seed/split-entry-prod-<รอบ>.csv \
+     --counts /app/scripts/seed/manual-entry-prod-<รอบ>.csv \
+     --audit-log /app/var/ops/audit/split.jsonl
+   # commit (TOTP รอบใหม่ · --file/--counts เดิมเป๊ะ · H1 = plan-hash จาก dry-run · B1 จากข้อ 2):
+   docker exec -it posternung-production-app \
+     python scripts/seed/poster_ops.py split apply \
+     --target production --actor <อีเมลแอดมิน google> \
+     --file /app/scripts/seed/split-entry-prod-<รอบ>.csv \
+     --counts /app/scripts/seed/manual-entry-prod-<รอบ>.csv \
+     --audit-log /app/var/ops/audit/split.jsonl \
+     --commit --plan-hash "$H1" --backup-ref "/app/var/ops/backups/$B1" \
+     --reviewed-at <เวลาที่ตัดสิน ISO-8601 +07:00 — ต้องไม่อยู่ในอนาคต>
+   ```
+
+5. **create — dry-run แล้ว commit** (เขียน `create-entry-prod-<รอบ>.csv` เอง 5 คอลัมน์ ·
+   dry-run บอกจำนวนแถวเดิมที่ `title` ตรง — อ่านก่อน commit · ไม่มี `--counts`):
+
+   ```bash
+   docker exec -it posternung-production-app \
+     python scripts/seed/poster_ops.py create apply \
+     --target production --actor <อีเมลแอดมิน google> \
+     --file /app/scripts/seed/create-entry-prod-<รอบ>.csv \
+     --audit-log /app/var/ops/audit/create.jsonl
+   # commit — create ไม่มี --reviewed-by และไม่มี --counts (ใส่แล้ว argparse ปฏิเสธ):
+   docker exec -it posternung-production-app \
+     python scripts/seed/poster_ops.py create apply \
+     --target production --actor <อีเมลแอดมิน google> \
+     --file /app/scripts/seed/create-entry-prod-<รอบ>.csv \
+     --audit-log /app/var/ops/audit/create.jsonl \
+     --commit --plan-hash "$H2" --backup-ref "/app/var/ops/backups/$B2" \
+     --reviewed-at <เวลาที่ตัดสิน ISO-8601 +07:00>
+   ```
+
+   ถ้า audit log มี `intent` ของไฟล์นี้ที่ไม่มี `committed`/`failed` ตามหลัง create จะ
+   **เตือนที่ stderr** — ตรวจ `posters` ว่าแถวถูกสร้างไปแล้วหรือยังก่อนรันซ้ำ
+6. **เก็บ id ที่สร้างไว้ส่ง INF-59 / เส้นที่ 5** — ทั้งสองเส้นพิมพ์ id ของทุกแถวใหม่ออกจอหลัง commit
+   และเก็บไว้ใน record `committed` ของ audit (`created_poster_ids`) — อ่านบน host:
+
+   ```bash
+   tail -1 /opt/posternung-ops/audit/create.jsonl | python3 -c \
+     'import json,sys; print("\n".join(json.load(sys.stdin)["created_poster_ids"]))'
+   ```
+
+   ถ้าบรรทัด `committed` เขียนไม่สำเร็จ (สคริปต์คืน 1 พร้อมข้อความ "ห้ามรันซ้ำ") ให้คัดลอก id
+   จากจอทันที — แถวถูกสร้างจริงแล้ว
 
 ### 7.3 เส้นที่ 5 (correction) บน production — `--counts` เพิ่มไฟล์ที่สอง (ADR-0015 Amendment 5 · INF-50)
 

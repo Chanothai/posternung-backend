@@ -2,10 +2,16 @@
 
     ./venv/bin/python scripts/seed/make_split_sheet.py       # 1. สร้างใบงาน
     # 2. หยิบใบจริงขึ้นมา แล้วกรอก condition_grade / price / reason ของ**ชิ้น**นั้น
-    ./venv/bin/python scripts/seed/split_entry.py                        # 3. dry-run (default)
-    ./venv/bin/python scripts/seed/split_entry.py --commit \
+    ./venv/bin/python scripts/seed/split_entry.py --counts <ใบงาน manual ที่มี count_actual>   # 3. dry-run
+    ./venv/bin/python scripts/seed/split_entry.py --counts <ใบงาน manual ที่มี count_actual> --commit \
         --reviewed-by <ชื่อคุณ> \
         --reviewed-at <เวลาที่คุณตัดสิน ISO-8601 พร้อม timezone>
+
+🔴 **`--counts <path>` (INF-52 · ADR-0015 A8-D4) ไม่มี default** — บังคับเมื่อใบงานมีแถวที่
+กรอกแล้ว (ที่จะเขียนได้) · ไม่มีแถวที่กรอกเลยแต่ส่งมา = ปฏิเสธ (กันคนเข้าใจผิดว่ามีผล) ·
+ทุกแถวที่มี `count_actual` ต้องมี `poster_uuid` อยู่ใน `posters.id` ของ target นี้ ·
+**`--target production` เปิดแล้ว** (A8-D1) ผ่าน `production_gate()` ทั้งก้อน — ดู
+`scripts/seed/README.md` §7 · บน production ใช้ `--actor` แทน `--reviewed-by`
 
 🔴 **ค่าตัวอย่างข้างบนเป็น placeholder ที่ก๊อปทั้งบรรทัดแล้วรันไม่ผ่านโดยตั้งใจ** —
 ดูเหตุผล (232 แถวลงเวลาอนาคตเมื่อ 2026-08-08) ที่ docstring ของ `correction_entry.py`
@@ -87,6 +93,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import sys
 import uuid
@@ -109,7 +116,10 @@ from scripts.seed._shared import (  # noqa: E402
     read_sheet_rows,
 )
 from scripts.seed.apply_suggestions import _load_env  # noqa: E402
-from scripts.seed.correction_entry import DEFAULT_CORRECTION_CSV  # noqa: E402
+from scripts.seed.correction_entry import (  # noqa: E402
+    DEFAULT_CORRECTION_CSV,
+    assert_counts_belong_to_target,
+)
 
 # 🔴 import **object เดียวกัน ไม่ก๊อป** — `_enum_parser(..., exact_case=True)` คือด่าน
 # ที่ทำให้ `Fine` ไม่ถูกแปลงเป็น `fine` เงียบ ๆ (BR-05 — ลูกค้าใช้ตัดสินใจซื้อ) ·
@@ -125,7 +135,8 @@ from scripts.seed.manual_entry import (  # noqa: E402
     FieldSpec,
     _enum_parser,
     assert_target,
-    load_count_actual_by_poster,
+    load_count_actual_by_poster,  # noqa: F401 - เทส identity กับเส้นที่ 3 อ้างผ่านโมดูลนี้
+    load_count_actual_with_bytes,
 )
 from scripts.seed.reference_entry import DEFAULT_REFERENCE_CSV  # noqa: E402
 
@@ -601,6 +612,75 @@ def assert_schema_ready(has_table: bool) -> None:
         )
 
 
+def assert_counts_argument_matches_rows(
+    rows: list[SplitRow], counts_path: Path | None
+) -> bool:
+    """INF-52 AC-4 (ADR-0015 A8-D4) — `--counts` ต้องสอดคล้องกับว่าใบงานมีแถวที่กรอกไหม
+
+    ด่านไฟล์ล้วน (ไม่ต้องรู้สถานะ DB) — ทรงเดียวกับ
+    `correction_entry.assert_counts_argument_matches_sign_rows()` (INF-50):
+
+      (ก) มีแถวที่กรอกแล้วแต่ไม่ได้ให้ `--counts` → ปฏิเสธ — ด่านผลนับ (AC-6 ของ INF-22)
+          ต้องอ่านผลนับใบจริงเสมอ และ **ไม่มี default** ให้ถอยไปอ่าน (`BL-168`)
+      (ข) ไม่มีแถวที่กรอกเลย และไม่ได้ให้ `--counts` — ผ่าน
+      (ค) ไม่มีแถวที่กรอกเลย แต่ให้ `--counts` มา → ปฏิเสธ — ห้ามผ่านเงียบเพราะคนรันจะ
+          เข้าใจว่าไฟล์นั้นมีผลต่อ digest ④ ทั้งที่ไม่ถูกอ่านและไม่ถูกนับ (A5-D2)
+
+    คืน `has_filled_rows` ให้ `run()` ใช้ต่อ (ไม่คำนวณเงื่อนไขเดียวกันซ้ำสองที่)
+    """
+    has_filled_rows = any(row.payload is not None for row in rows)
+    if has_filled_rows and counts_path is None:
+        raise PrecheckError(
+            "ใบงานนี้มีแถวที่กรอกแล้วแต่ไม่ได้ระบุ --counts — ด่านผลนับ (ADR-0024 AC-6) "
+            "ต้องอ่านผลนับใบจริงจากใบงาน manual ก่อนเสมอ และไม่มีไฟล์ default ให้ถอยไปอ่าน\n"
+            "ใส่ --counts <path ไปยังใบงาน manual ที่มี count_actual · สร้างจาก DB ของ "
+            "target นี้ด้วย make_manual_sheet.py --target ... --all> แล้วรันใหม่"
+        )
+    if not has_filled_rows and counts_path is not None:
+        raise PrecheckError(
+            "--counts ถูกส่งมาแต่ใบงานไม่มีแถวที่กรอกเลย — ไฟล์ --counts จะไม่ถูกอ่านและไม่ถูก"
+            "นับเข้า digest ④ (ADR-0015 A5-D2) เอาออกก่อนรันใหม่ ไม่งั้นจะเข้าใจผิดว่าไฟล์นี้"
+            "มีผลอะไรกับรอบนี้"
+        )
+    return has_filled_rows
+
+
+def _plan_digest_input(plans: list[PlannedSplit]) -> str:
+    """สตริง deterministic ของแผน ใช้เป็น `plans_repr` ของ `plan_digest()` (A3-D3 ④)
+
+    ผูก: `parent_poster_id` · `piece_no` · ค่าที่จะลงแถวลูก (ชื่อ · ราคา · เกรด · เจ้าของ ·
+    เวลาอนุมัติที่สืบทอด · เหตุผล) · ผลนับที่ใช้ตัดสิน · **action ของทุกแถวรวมแถวที่ถูกข้าม**
+    (พ่อเปลี่ยนเป็น `is_unique = t` ระหว่างรอ → action เปลี่ยน → hash เปลี่ยน)
+
+    🔴 **ไม่ผูก `id` ของแถวลูก** (A8-D6) — uuid4 ออกตอน commit เท่านั้น ถ้า digest ผูก
+    id ตัวเลขของ dry-run กับ commit จะไม่มีวันตรงกัน
+    """
+    parts = []
+    for plan in sorted(plans, key=lambda p: str(p.row.parent_poster_uuid)):
+        payload = plan.row.payload
+        child = None
+        if plan.action is RowAction.WRITE and payload is not None:
+            approved_at = plan.parent_approved_at
+            child = (
+                plan.parent_title,
+                str(payload.price),
+                payload.condition_grade.value,
+                str(plan.parent_seller_id),
+                approved_at.isoformat() if approved_at is not None else None,
+                payload.reason,
+            )
+        parts.append(
+            (
+                str(plan.row.parent_poster_uuid),
+                payload.piece_no if payload is not None else None,
+                plan.action.value,
+                plan.count_actual,
+                child,
+            )
+        )
+    return repr(parts)
+
+
 # --------------------------------------------------------------------------
 # รายงาน
 # --------------------------------------------------------------------------
@@ -835,13 +915,14 @@ async def _check_schema(session: Any) -> None:
     assert_schema_ready(has_table)
 
 
-async def run(args: argparse.Namespace, target_label: str) -> int:
+async def run(args: argparse.Namespace, target_label: str, *, now: datetime) -> int:
     from sqlalchemy.exc import IntegrityError
 
     from app.core.database import async_session_maker
     from app.models.poster import Poster
     from app.models.poster_split import PosterSplit
     from scripts import _production_gate
+    from scripts._audit import AuditWriteFailed, append_audit_line
 
     assert_own_sheet(args.file)
     rows = parse_rows(read_sheet(args.file))
@@ -849,26 +930,53 @@ async def run(args: argparse.Namespace, target_label: str) -> int:
         print("ใบงานไม่มีแถวข้อมูล — ไม่มีอะไรให้ทำ")
         return 0
 
+    # 🔴 INF-52 AC-4 (A8-D4) — `args.counts` ตรง ๆ ไม่ใช่ `getattr(..., None)` (strict
+    # access เหมือน `correction_entry.py`) · ไม่มี default ให้ถอยไปอ่านไฟล์ของ seed-v2
+    # (BL-168) · ด่านไฟล์ล้วน เรียกก่อนเปิด session เสมอ
+    has_filled_rows = assert_counts_argument_matches_rows(rows, args.counts)
+
     # ด่านผลนับ (AC-6) อ่านไฟล์ล้วน ๆ ไม่ต้องมี DB — เรียกก่อนเข้า session เพื่อให้
     # PrecheckError ของไฟล์นี้ (ไม่พบไฟล์ / header ไม่มี count_actual) ขึ้นก่อนเสมอ
     # ไม่ปนกับ error ที่มาจากชั้น DB
-    counts = load_count_actual_by_poster(DEFAULT_MANUAL_CSV)
+    counts: dict[uuid.UUID, int | None] = {}
+    counts_bytes: bytes | None = None
+    if has_filled_rows:
+        # อ่านครั้งเดียว — ไบต์ที่พาร์สคือไบต์ที่ผูก plan-hash (A8-D4)
+        counts, counts_bytes = load_count_actual_with_bytes(args.counts)
+
+    is_production = getattr(args, "target", "dev") == "production"
 
     async with async_session_maker() as session:
-        if getattr(args, "target", "dev") == "production":
-            # A3-D4 — เส้นนี้ยังไม่อยู่ใน PRODUCTION_LANES · ปฏิเสธที่นี่ที่เดียว
-            await _production_gate.production_gate(
-                session,
-                args,
-                lane="split",
-                plans_digest="",
-                now=_production_gate.UNREACHABLE_NOW,
-            )
         await _check_schema(session)
+        # INF-50 AC-4 ทรงเดียวกัน — provenance: ทุกแถวที่กรอก count_actual ต้องมี
+        # poster_uuid อยู่ใน posters.id ของ target นี้ ไม่งั้นปฏิเสธทั้งไฟล์ก่อนเขียน
+        await assert_counts_belong_to_target(session, counts)
         parent_ids = [r.parent_poster_uuid for r in rows]
         parents = await _load_parents(session, parent_ids)
         taken_pieces = await _load_taken_pieces(session, parent_ids)
         plans = plan_writes(rows, parents, taken_pieces, counts)
+
+        reviewed_by = args.reviewed_by
+        gate_result = None
+        digest = ""
+        if is_production:
+            # A8-D3 — ด่าน 8 ข้อบังคับทั้ง dry-run และ commit (เว้นข้อที่ระบุว่า commit
+            # เท่านั้น) · ④ ครอบ --file + --counts (A5 · เมื่อมีแถวที่กรอก)
+            extra_inputs = (
+                {"--counts": counts_bytes} if counts_bytes is not None else None
+            )
+            digest = _production_gate.plan_digest(
+                args.file.read_bytes(),
+                _plan_digest_input(plans),
+                extra_inputs=extra_inputs,
+            )
+            # 🔴 พิมพ์ plan-hash หลัง production_gate() ผ่านแล้วเท่านั้น (critic รอบ 1 L-7
+            # ของ INF-44 — สถานะแผนของ production ไม่รั่วก่อนผ่านด่านตัวตน)
+            gate_result = await _production_gate.production_gate(
+                session, args, lane="split", plans_digest=digest, now=now
+            )
+            print(f"\nplan-hash (ใช้กับ --plan-hash ตอน --commit): {digest}")
+            reviewed_by = gate_result.actor_email  # A3-D3 OD-4
 
         # 🔴 หลังก้อนที่ 2 (INF-25 · A-D6) ไม่มีด่านไหนปฏิเสธทั้งไฟล์แล้ว — ทุก skip
         # เป็นการข้ามเฉพาะแถว รายงานคือด่านเดียวที่เหลือ (ดู docstring ของ _report())
@@ -878,62 +986,115 @@ async def run(args: argparse.Namespace, target_label: str) -> int:
 
         source = args.file.name
         created = 0
+        created_ids: list[tuple[uuid.UUID, int, uuid.UUID]] = []
+        rows_planned = sum(1 for p in plans if p.action is RowAction.WRITE)
 
-        for plan in plans:
-            if plan.action is not RowAction.WRITE:
-                continue
-            payload = plan.row.payload
-            assert payload is not None  # WRITE การันตีว่ามี payload เสมอ
-
-            # id มินท์เองแทนรอ server_default — ต้องรู้ id ของลูกทันทีเพื่อผูก
-            # poster_splits.child_poster_id ในทรานแซกชันเดียวกัน ไม่ต้อง flush คั่น
-            # 🔴 title/price/condition_grade เท่านั้นที่ set — is_unique/status/
-            # needs_review/is_authenticated ปล่อยให้ server_default ของคอลัมน์จัดการ
-            # (D3/D4 — ห้าม set ค่าเหล่านี้เอง) ฟิลด์ระดับงานพิมพ์อื่นไม่ถูกแตะเลย
-            # จึงเป็น NULL ตามค่าเริ่มต้นของคอลัมน์ (OD-2)
-            #
-            # ‹2026-08-22 · ADR-0028 INF-32› **+2 kwargs ที่สืบทอดจากพ่อ ไม่ใช่ค่าใหม่**
-            # `seller_id`   — ของชิ้นเดียวถูกแตกเป็นหลายชิ้น **เจ้าของไม่เปลี่ยน**
-            #                 คอลัมน์เป็น NOT NULL และตั้งใจไม่มี server_default
-            #                 (การเดาเจ้าของคือความผิดพลาดที่แพงที่สุดในตลาดหลายผู้ขาย)
-            # `approved_at` — พ่อผ่านการอนุมัติมาแล้ว (BR-L6) การแตกแถวเป็นการนับใหม่
-            #                 ของ**ของเดิม** ไม่ใช่การเอาของใหม่เข้าร้าน จึงไม่ต้อง
-            #                 อนุมัติซ้ำ · ถ้าไม่สืบทอด ลูกจะละเมิด
-            #                 `ck_posters_sellable_requires_approved_at` ทันทีที่
-            #                 `status` ได้ค่า `available` จาก server_default
-            # 🔴 **ทั้งคู่ยังอยู่ในหลัก D3/D4 เดิม** — เส้นนี้ไม่ได้ *ตัดสิน* ค่าไหนใหม่
-            #    มันคัดลอกค่าของพ่อมาตรง ๆ · ต่างจาก `status`/`is_unique` ที่ D3/D4
-            #    ห้ามแตะเพราะการ set มันคือการตัดสิน
-            child = Poster(
-                id=uuid.uuid4(),
-                title=plan.parent_title,
-                price=payload.price,
-                condition_grade=payload.condition_grade,
-                seller_id=plan.parent_seller_id,
-                approved_at=plan.parent_approved_at,
+        audit_path: Path | None = None
+        audit_kwargs: dict[str, Any] = {}
+        if is_production:
+            audit_path = Path(args.audit_log)
+            audit_kwargs = dict(
+                lane="split",
+                target=args.target,
+                file_name=args.file.name,
+                file_sha256=hashlib.sha256(args.file.read_bytes()).hexdigest(),
+                plan_hash=digest,
+                rows_planned=rows_planned,
+                actor_user_id=gate_result.actor_user_id,
+                reviewed_at=args.reviewed_at,
+                ran_at=now,
+                backup_ref=args.backup_ref,
+                image_tag=gate_result.image_tag,
             )
-            session.add(child)
-            session.add(
-                PosterSplit(
-                    child_poster_id=child.id,
-                    parent_poster_id=plan.row.parent_poster_uuid,
-                    # 🔴 มาจากไฟล์ตรง ๆ — ห้ามคำนวณ/เดาเลขใหม่ที่นี่ (ADR-0024 A-D5
-                    # §ใครเติม) applier มีหน้าที่แค่ตรวจซ้ำว่าเลขนี้ยังว่างอยู่จริง
-                    # (SKIP_PIECE_TAKEN ใน plan_writes()) ไม่ใช่คิดเลขใหม่ให้ — ถ้าคิดเอง
-                    # รันซ้ำจะได้เลขใหม่ทุกครั้งและ AC-4 จะไม่กันอะไรเลย
-                    piece_no=payload.piece_no,
-                    reviewed_by=args.reviewed_by,
-                    reviewed_at=args.reviewed_at,
-                    source=source,
-                    reason=payload.reason,
+            try:
+                append_audit_line(
+                    audit_path,
+                    _production_gate.audit_record(
+                        phase="intent", rows_written=0, **audit_kwargs
+                    ),
                 )
-            )
-            created += 1
+            except AuditWriteFailed as exc:
+                print(
+                    f"เขียน audit ไม่สำเร็จ ({exc}) — ไม่เขียนอะไรลง DB",
+                    file=sys.stderr,
+                )
+                return 1
+
+        def _note_failed(exc: Exception) -> None:
+            if audit_path is None:
+                return
+            try:
+                append_audit_line(
+                    audit_path,
+                    _production_gate.audit_record(
+                        phase="failed",
+                        rows_written=0,
+                        error=type(exc).__name__,
+                        **audit_kwargs,
+                    ),
+                )
+            except AuditWriteFailed:
+                pass  # rollback ไปแล้ว — เขียน audit ไม่ได้ก็ไม่มีอะไรให้ทำต่อ
 
         try:
+            for plan in plans:
+                if plan.action is not RowAction.WRITE:
+                    continue
+                payload = plan.row.payload
+                assert payload is not None  # WRITE การันตีว่ามี payload เสมอ
+
+                # id มินท์เองแทนรอ server_default — ต้องรู้ id ของลูกทันทีเพื่อผูก
+                # poster_splits.child_poster_id ในทรานแซกชันเดียวกัน ไม่ต้อง flush คั่น
+                # 🔴 title/price/condition_grade เท่านั้นที่ set — is_unique/status/
+                # needs_review/is_authenticated ปล่อยให้ server_default ของคอลัมน์จัดการ
+                # (D3/D4 — ห้าม set ค่าเหล่านี้เอง) ฟิลด์ระดับงานพิมพ์อื่นไม่ถูกแตะเลย
+                # จึงเป็น NULL ตามค่าเริ่มต้นของคอลัมน์ (OD-2)
+                #
+                # ‹2026-08-22 · ADR-0028 INF-32› **+2 kwargs ที่สืบทอดจากพ่อ ไม่ใช่ค่าใหม่**
+                # `seller_id`   — ของชิ้นเดียวถูกแตกเป็นหลายชิ้น **เจ้าของไม่เปลี่ยน**
+                #                 คอลัมน์เป็น NOT NULL และตั้งใจไม่มี server_default
+                #                 (การเดาเจ้าของคือความผิดพลาดที่แพงที่สุดในตลาดหลายผู้ขาย)
+                # `approved_at` — พ่อผ่านการอนุมัติมาแล้ว (BR-L6) การแตกแถวเป็นการนับใหม่
+                #                 ของ**ของเดิม** ไม่ใช่การเอาของใหม่เข้าร้าน จึงไม่ต้อง
+                #                 อนุมัติซ้ำ · ถ้าไม่สืบทอด ลูกจะละเมิด
+                #                 `ck_posters_sellable_requires_approved_at` ทันทีที่
+                #                 `status` ได้ค่า `available` จาก server_default
+                # 🔴 **ทั้งคู่ยังอยู่ในหลัก D3/D4 เดิม** — เส้นนี้ไม่ได้ *ตัดสิน* ค่าไหนใหม่
+                #    มันคัดลอกค่าของพ่อมาตรง ๆ · ต่างจาก `status`/`is_unique` ที่ D3/D4
+                #    ห้ามแตะเพราะการ set มันคือการตัดสิน
+                child = Poster(
+                    id=uuid.uuid4(),
+                    title=plan.parent_title,
+                    price=payload.price,
+                    condition_grade=payload.condition_grade,
+                    seller_id=plan.parent_seller_id,
+                    approved_at=plan.parent_approved_at,
+                )
+                session.add(child)
+                session.add(
+                    PosterSplit(
+                        child_poster_id=child.id,
+                        parent_poster_id=plan.row.parent_poster_uuid,
+                        # 🔴 มาจากไฟล์ตรง ๆ — ห้ามคำนวณ/เดาเลขใหม่ที่นี่ (ADR-0024 A-D5
+                        # §ใครเติม) applier มีหน้าที่แค่ตรวจซ้ำว่าเลขนี้ยังว่างอยู่จริง
+                        # (SKIP_PIECE_TAKEN ใน plan_writes()) ไม่ใช่คิดเลขใหม่ให้ — ถ้าคิดเอง
+                        # รันซ้ำจะได้เลขใหม่ทุกครั้งและ AC-4 จะไม่กันอะไรเลย
+                        piece_no=payload.piece_no,
+                        reviewed_by=reviewed_by,
+                        reviewed_at=args.reviewed_at,
+                        source=source,
+                        reason=payload.reason,
+                    )
+                )
+                created += 1
+                created_ids.append(
+                    (plan.row.parent_poster_uuid, payload.piece_no, child.id)
+                )
+
             await session.commit()
         except IntegrityError as exc:
             await session.rollback()
+            _note_failed(exc)
             # เคสจริงที่ทำให้พังตรงนี้ได้คือ piece_no ชนกัน (uq_poster_splits_parent_
             # piece — ควรไม่เกิดเพราะ SKIP_PIECE_TAKEN กันไว้แล้วที่ชั้นสคริปต์ เว้นแต่
             # มีคนแตกพ่อเดียวกันพร้อมกันจากสองเครื่อง) หรือ child_poster_id ชนกัน
@@ -941,17 +1102,52 @@ async def run(args: argparse.Namespace, target_label: str) -> int:
             # สดใหม่ทุกแถว) — จับไว้เพื่อไม่ให้คนเห็น traceback ดิบ ไม่ใช่เพราะคาดว่า
             # จะเกิดบ่อย (AC-3: ด่านชั้นสคริปต์ไม่ใช่ตัวกันจริง — DB ต่างหากที่เป็น
             # fail-closed จริง)
+            # 🔴 ไม่พิมพ์ `{exc}` ทั้งก้อน — ข้อความของ driver ฝังค่าของแถวที่ชน (รวม
+            # `reviewed_by` = อีเมลแอดมิน) ไว้ใน DETAIL · พิมพ์เฉพาะชื่อ constraint
             print(
-                f"\n🔴 commit ล้มเหลว (IntegrityError) — rollback แล้ว ไม่มีอะไรถูกเขียนจริง:"
-                f"\n{exc}",
+                "\n🔴 commit ล้มเหลว (IntegrityError"
+                f"{_constraint_suffix(exc)}) — rollback แล้ว ไม่มีอะไรถูกเขียนจริง",
                 file=sys.stderr,
             )
             return 1
+        except Exception as exc:
+            await session.rollback()
+            _note_failed(exc)
+            raise
 
     print(
         f"\nสร้างแถวลูกใหม่แล้ว {created} แถว · บันทึก poster_splits {created} แถวคู่กัน"
     )
+    # A8-D6 — พิมพ์ id ของทุกแถวใหม่ **ก่อน** เขียนบรรทัด committed (ถ้าเขียน audit พัง
+    # id ยังอยู่บนจอ) · INF-59 ต้องใช้ id นี้ตั้งชื่อโฟลเดอร์รูป
+    if created_ids:
+        print("\nid ของแถวลูกที่สร้าง (ส่งต่อ INF-59 / เส้นที่ 5 — ไม่ผูกกับ digest):")
+        for parent_id, piece_no, child_id in created_ids:
+            print(f"  {child_id}  ← ชิ้นที่ {piece_no} ของ {parent_id}")
+
+    if audit_path is not None:
+        # `audit_record()` ไม่ถูกเพิ่มคีย์ (A5-D3) — รายการ id ใส่ที่ระดับ record ของ
+        # lane นี้เอง (A8-D6 · ทรง A6-D5)
+        record = _production_gate.audit_record(
+            phase="committed", rows_written=created, **audit_kwargs
+        )
+        record["created_poster_ids"] = [str(child) for _, _, child in created_ids]
+        try:
+            append_audit_line(audit_path, record)
+        except AuditWriteFailed as exc:
+            print(
+                f"🔴 เขียน DB สำเร็จแล้วแต่เขียน audit 'committed' ไม่สำเร็จ ({exc}) — "
+                "มีบรรทัด intent อยู่แล้ว · ห้ามรันซ้ำ · คัดลอก id ข้างบนเก็บไว้ทันที",
+                file=sys.stderr,
+            )
+            return 1
     return 0
+
+
+def _constraint_suffix(exc: Exception) -> str:
+    """`: <constraint_name>` ถ้า driver ระบุ ไม่งั้นว่าง — ไม่ดึงข้อความ/DETAIL ใด ๆ"""
+    name = getattr(getattr(exc, "orig", None), "constraint_name", None)
+    return f": {name}" if isinstance(name, str) and name else ""
 
 
 def main() -> int:
@@ -970,16 +1166,51 @@ def main() -> int:
         help=f"ใบงาน (default: {DEFAULT_SPLIT_CSV.name})",
     )
     parser.add_argument(
+        "--counts",
+        type=Path,
+        default=None,
+        help="path ไปยังใบงาน manual (make_manual_sheet.py --target <target นี้>) ที่มีคอลัมน์ "
+        "count_actual = จำนวนชิ้นทั้งหมดของดีไซน์นี้ที่ถืออยู่ (A8 OD-2) · ไม่มี default "
+        "(BL-168) · บังคับเมื่อใบงานนี้มีแถวที่กรอกแล้ว · ไม่มีแถวที่กรอกห้ามระบุ · ทุกแถวที่"
+        "กรอก count_actual ต้องมี poster_uuid อยู่ใน DB ของ --target นี้ ไม่งั้นถูกปฏิเสธทั้งไฟล์",
+    )
+    parser.add_argument(
         "--target",
         choices=TARGETS,
         default="dev",
-        help="ปลายทาง — dev/sit เหมือนเดิม · production ยังไม่เปิดสำหรับเส้นนี้ "
-        "(ADR-0015 A3-D4) · sit ต้องรันข้างในคอนเทนเนอร์ sit และ "
-        f"DATABASE_URL ต้องตรงกับ {SIT_ENV_FILE} เป๊ะ",
+        help="ปลายทาง — sit ต้องรันข้างในคอนเทนเนอร์ sit และ "
+        f"DATABASE_URL ต้องตรงกับ {SIT_ENV_FILE} เป๊ะ · production เปิดแล้วตาม ADR-0015 "
+        "Amendment 8 (A8-D1) ต้องผ่านด่าน 8 ข้อ (--actor · TOTP · --plan-hash · "
+        "--audit-log · --backup-ref)",
     )
     parser.add_argument(
         "--reviewed-by",
-        help="ชื่อคนที่ตัดสินใจแตกแถวรอบนี้ — บังคับเมื่อ --commit",
+        help="ชื่อคนที่ตัดสินใจแตกแถวรอบนี้ — บังคับเมื่อ --commit · ห้ามใช้บน production "
+        "(reviewed_by = อีเมลของ --actor เสมอ · A3-D3 OD-4)",
+    )
+    parser.add_argument(
+        "--actor",
+        default=None,
+        metavar="<อีเมลแอดมิน google-only>",
+        help="บังคับเมื่อ --target production (A3-D3 ①)",
+    )
+    parser.add_argument(
+        "--plan-hash",
+        default=None,
+        metavar="<sha256>",
+        help="บังคับตอน --commit บน production (A3-D3 ④)",
+    )
+    parser.add_argument(
+        "--audit-log",
+        default=None,
+        metavar="<path ใต้ OPS_AUDIT_DIR>",
+        help="บังคับเมื่อ --target production (A3-D3 ⑥)",
+    )
+    parser.add_argument(
+        "--backup-ref",
+        default=None,
+        metavar="<path ใต้ OPS_BACKUP_DIR>",
+        help="บังคับตอน --commit บน production (A3-D3 ⑦)",
     )
     parser.add_argument(
         "--reviewed-at",
@@ -993,8 +1224,16 @@ def main() -> int:
     # ไม่เคยถูกใช้เป็นค่าให้ args.reviewed_at
     now = datetime.now(timezone.utc)
 
+    if args.target == "production" and args.reviewed_by:
+        parser.error(
+            "--reviewed-by ห้ามใช้บน production — reviewed_by = อีเมลของ --actor เสมอ "
+            "(ADR-0015 A3-D3 OD-4)"
+        )
+    if args.target == "production" and not args.actor:
+        parser.error("--target production ต้องระบุ --actor ด้วย (A3-D3 ①)")
+
     if args.commit:
-        if not args.reviewed_by:
+        if args.target != "production" and not args.reviewed_by:
             parser.error("--commit ต้องระบุ --reviewed-by ด้วย")
         if not args.reviewed_at:
             parser.error("--commit ต้องระบุ --reviewed-at ด้วย")
@@ -1046,7 +1285,7 @@ def main() -> int:
         )
 
     try:
-        return asyncio.run(run(args, target_label))
+        return asyncio.run(run(args, target_label, now=now))
     except PrecheckError as exc:
         print(f"precheck ไม่ผ่าน: {exc}", file=sys.stderr)
         return 1
