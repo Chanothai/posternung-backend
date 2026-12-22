@@ -23,12 +23,13 @@ ADR-0002 ยืนยันว่า **คืนเงินอัตโนม�
 ต่อค่า และเป็นเส้นเดียวที่ `value_before` **ห้ามเป็น NULL** — ยกเว้นค่าเดียวในระบบ
 คือการเซ็นรับครั้งแรกของ `verified_at` (ดู §เซ็นรับ · AC-7 ของ INF-29)
 
-## เขียนได้ 4 คอลัมน์ ไม่มีคอลัมน์อื่นเลย (ADR-0010 A-D2 ข้อ 6 · ADR-0027 D7)
+## เขียนได้ 5 คอลัมน์ ไม่มีคอลัมน์อื่นเลย (ADR-0010 A-D2 ข้อ 6 · ADR-0027 D7 · ADR-0015 A9-D1)
 
 | คอลัมน์ | โหมด | ทำไมอยู่ที่นี่ |
 |---|---|---|
 | `condition_grade` | ค่า (VALUE) | **BR-05** — ลูกค้าใช้ตัดสินใจซื้อ · ADR-0010 D8 ห้ามทับผ่านเส้นที่ 3 ตลอดกาล |
 | `is_unique` | ค่า (VALUE) | ปลายทางคือ *จำนวนของที่ขายได้* ผิดแล้วจบที่ ADR-0002 เหมือนกัน (**A-D1**) |
+| `price` | ค่า (VALUE) | ราคาที่ลูกค้าเห็น — จำนวนเต็มบาท · **ไม่ล้างลายเซ็น** (ADR-0015 A9-D2) · ด่านกันเลขผิดหลัก/ของถูกถือ/ล็อกแถว = A9-D3..D7 |
 | `verified_at` | คำสั่ง (COMMAND) | เซ็นรับว่าตรวจครบทุกมิติแล้ว (ADR-0027 D1 · D3) — เขียนได้ทางเดียวคือ `SIGN` |
 | `published_at` | คำสั่ง (COMMAND) | ถอนของออกจากชั้น (ADR-0013 D6 เปิดสิทธิ์ไว้ก่อน · ADR-0027 D7 สร้าง writer) — เขียนได้ทางเดียวคือ `WITHDRAW` |
 
@@ -156,7 +157,8 @@ cascade** — คนตรวจของจริงแล้วเซ็นโ
   (`WITHDRAW`) การ *ตั้ง* ค่ายังเป็นของเส้นที่ 3 ที่เดียว (ADR-0027 D7)
 - ❌ **ไม่อ่านช่อง `current_*` ในใบงาน** — เป็นช่องช่วยจำของคนล้วน ๆ (precedent ตรงตัว:
   `previous_note` ของเส้นที่ 4 · ADR-0014 D28) · มีเทส closed-world ที่ระดับคีย์ที่ถูกอ่านจริง
-- ❌ **ไม่แตกแถว ไม่แตะ `quantity`/`price`** — เป็นงานของ **INF-22** (ADR-0019 D8/D11)
+- ❌ **ไม่แตกแถว ไม่แตะ `quantity`** — เป็นงานของ **INF-22** (ADR-0019 D8/D11) · `price` ของแถวที่มีอยู่
+  เป็นของเส้นนี้ตั้งแต่ ADR-0015 Amendment 9 (INF-60) — แถวที่สร้างใหม่ยังเป็นของเส้นที่ 6/9
 - ✅ **invariant `published ⇒ verified` มีคู่ระดับ DB แล้ว** — CHECK
   `ck_posters_published_requires_verified` (ADR-0027 Amendment 3 A3-D1 · INF-38)
   บังคับทั้งฝั่ง Python (ด่านก่อนเซ็นข้างบน) **และ** DB พร้อมกัน ⇒ เส้นนี้ล้าง
@@ -171,9 +173,11 @@ import hashlib
 import os
 import sys
 import uuid
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path
@@ -183,6 +187,11 @@ SEED_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SEED_DIR.parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
+from app.repositories import (  # noqa: E402
+    order_repository,
+    poster_repository,
+    reservation_repository,
+)
 from app.services.poster_service import (  # noqa: E402
     PublishBlocker,
     PublishReadiness,
@@ -231,13 +240,25 @@ class FieldMode(str, Enum):
 # ขยายเป็น 4 โดย ADR-0027 **D7** (ฉบับที่แก้ A-D2 ข้อ 6) **ห้ามเพิ่มโดยไม่แก้ ADR**
 # ตัวนี้เป็นแหล่งเดียวของ `choices` ที่ argparse ด้วย ("ปฏิเสธฟิลด์นอกรายการตั้งแต่
 # ชั้น CLI") และของ fail-closed ในลูปที่เขียน
-WRITABLE_FIELDS = ("condition_grade", "is_unique", "verified_at", "published_at")
+WRITABLE_FIELDS = (
+    "condition_grade",
+    "is_unique",
+    "price",
+    "verified_at",
+    "published_at",
+)
 FIELD_MODES: dict[str, FieldMode] = {
     "condition_grade": FieldMode.VALUE,
     "is_unique": FieldMode.VALUE,
+    "price": FieldMode.VALUE,
     "verified_at": FieldMode.COMMAND,
     "published_at": FieldMode.COMMAND,
 }
+VALUE_FIELDS = tuple(f for f in WRITABLE_FIELDS if FIELD_MODES[f] is FieldMode.VALUE)
+# 🔴 ตัวจุดชนวน cascade ของ ADR-0027 D6 — **ค่าคงที่ชื่อเดียว** ใช้ร่วม `plan_writes()` ·
+# `audit_entries()` · `_report()` (ADR-0015 A9-D2) · `price` ไม่อยู่ในนี้โดยตั้งใจ
+# (ลายเซ็นรับรองมิติทางกายภาพ ราคาเป็นการตัดสินของผู้ขาย) — เทสสองทิศคุมตัวนี้
+CASCADE_TRIGGER_FIELDS = ("condition_grade", "is_unique")
 # ช่องเหตุผล — **หนึ่งช่องต่อหนึ่งฟิลด์** (มติเจ้าของ 2026-08-09 · เข้มกว่าตัวอักษร
 # ของ A-D2 ข้อ 2 ซึ่งพูดแค่ "ต่อแถว") · เหตุผลของเกรดกับของจำนวนเป็นคนละเรื่องกัน
 # ก้อนเดียวที่ถูกก๊อปลงสองแถว audit จะอ่านย้อนแล้วแยกไม่ออกว่าอธิบายอันไหน
@@ -357,13 +378,83 @@ def render_current_value(field: str, value: Any) -> str:
 
 
 # ฟิลด์ที่ `render_value()` เขียนออกมาเป็นคำที่พาร์เซอร์ของมันเองอ่านไม่ออก
+def _render_current_price(value: Any) -> str:
+    """ช่อง `current_price` ต้องเป็นคำที่ `parse_price()` อ่านออก (G7) — จำนวนเต็มบาท
+    ไม่ใช่ `890.00` · ราคาที่ไม่เป็นจำนวนเต็ม (ไม่ควรมีใน DB) พิมพ์ตามจริงให้คนเห็น"""
+    exact = Decimal(value)
+    if exact == exact.to_integral_value():
+        return str(int(exact))
+    return format(exact, "f")
+
+
 SHEET_RENDERERS: dict[str, Callable[[Any], str]] = {
     "is_unique": lambda value: IS_UNIQUE_TEXT[bool(value)],
+    "price": _render_current_price,
     # G7 (ADR-0027) — ห้ามพิมพ์วันที่จริง · `value is not None` การันตีแล้วโดย
     # `render_current_value()` ก่อนเรียกมาถึงนี่ ⇒ คืน KEEP เสมอไม่ว่าค่าจริงจะเป็นเมื่อไหร่
     "verified_at": lambda _value: KEEP_WORD,
     "published_at": lambda _value: KEEP_WORD,
 }
+
+
+# --------------------------------------------------------------------------
+# `price` — ADR-0015 A9-D3 (ค่าที่รับ) · A9-D4 (กันเลขผิดหลัก)
+# --------------------------------------------------------------------------
+
+# จำนวนเต็มบาท (BR-L3) — ตัวเลข ASCII 0-9 เท่านั้น ขึ้นต้นด้วย 1-9 · ไม่ใช้ `isdigit()`
+# เพราะรับเลขไทย ๐–๙ (เหตุผลเดียวกับ BL-174 ของ `_totp.py`)
+_PRICE_PATTERN = re.compile(r"[1-9][0-9]*", re.ASCII)
+_TWO_PLACES = Decimal("0.01")
+# ราคาใหม่ต้องอยู่ในช่วง [ราคาเดิม / 5 , ราคาเดิม × 5] (A9-D4 · OD-2 — ไม่มี flag ข้าม)
+PRICE_CHANGE_FACTOR = 5
+
+
+def price_ceiling() -> int:
+    """จำนวนเต็มบาทสูงสุดที่คอลัมน์ `posters.price` เก็บได้ — อ่านจาก model ไม่ hardcode"""
+    from app.models.poster import Poster
+
+    column_type = Poster.__table__.c.price.type
+    return 10 ** (column_type.precision - column_type.scale) - 1
+
+
+def parse_price(raw: str) -> Decimal:
+    """ข้อความในช่อง `price` → `Decimal` จำนวนเต็มบาท (ADR-0015 A9-D3) · ตัดสินจากไฟล์ล้วน
+
+    ปฏิเสธ: ศูนย์ · ติดลบ/บวกนำหน้า · ทศนิยม · ตัวคั่นหลักพัน · สัญลักษณ์เงิน · ช่องว่าง
+    ตรงกลาง · เลขที่ไม่ใช่ ASCII · เกินเพดานคอลัมน์ — ทั้งหมดไม่ตรง `[1-9][0-9]*`
+    """
+    if _PRICE_PATTERN.fullmatch(raw) is None:
+        raise ValueError(
+            f"{raw!r} ใช้ไม่ได้ — ราคารับเฉพาะจำนวนเต็มบาท > 0 ที่เป็นตัวเลข 0-9 ล้วน "
+            "ไม่ขึ้นต้นด้วย 0 ไม่มีทศนิยม ไม่มีตัวคั่นหลักพัน (,) ไม่มีสัญลักษณ์เงิน "
+            "(฿ บาท) ไม่มีช่องว่าง และไม่ใช่เลขไทย (BR-L3 · ADR-0015 A9-D3)"
+        )
+    value = int(raw)
+    ceiling = price_ceiling()
+    if value > ceiling:
+        raise ValueError(
+            f"{raw!r} ใช้ไม่ได้ — เกินเพดานของคอลัมน์ posters.price ({ceiling:,} บาท)"
+        )
+    return Decimal(value)
+
+
+def render_price(value: Any) -> str:
+    """ราคา → ข้อความทศนิยมสองตำแหน่ง — **จุดเดียวที่ normalize** (ADR-0015 A9-D3)
+
+    `Decimal("890")` กับ `Decimal("890.00")` ต้องได้ข้อความเดียวกัน ไม่งั้นค่าเท่าเดิม
+    ถูกนับเป็นการเขียนและได้ audit ปลอม (ADR-0010 D8) · `None` → `""` เหมือน `render_value`
+    """
+    if value is None:
+        return ""
+    return format(Decimal(value).quantize(_TWO_PLACES), "f")
+
+
+def render_field(name: str, value: Any) -> str:
+    """ค่าของฟิลด์ใน `WRITABLE_FIELDS` → ข้อความที่เทียบ/บันทึก audit — `price` ผ่าน
+    `render_price()` ที่เหลือผ่าน `render_value()` ตัวเดียวกับเส้นอื่น"""
+    if name == "price":
+        return render_price(value)
+    return render_value(value)
 
 
 def parse_is_unique(raw: str) -> bool:
@@ -406,7 +497,7 @@ def parse_is_unique(raw: str) -> bool:
 
 @lru_cache(maxsize=1)
 def field_specs() -> dict[str, FieldSpec]:
-    """นิยามของ 4 ฟิลด์ใน `WRITABLE_FIELDS` — สองตัวแรก*ค่า* สองตัวหลัง*คำสั่ง*
+    """นิยามของ 5 ฟิลด์ใน `WRITABLE_FIELDS` — สามตัวแรก*ค่า* สองตัวหลัง*คำสั่ง*
 
     import `app.models.enums` **ข้างในฟังก์ชัน** ด้วยเหตุผลเดียวกับ
     `manual_entry.field_specs()` เป๊ะ — `app/models/__init__.py` ลาก
@@ -438,6 +529,16 @@ def field_specs() -> dict[str, FieldSpec]:
                 "N (แทนหลายชิ้น) อ่านออกแต่เขียนไม่ได้ ปฏิเสธทั้งไฟล์ "
                 "(ADR-0019 D5 · D6 — ของหลายชิ้นต้องแตกเป็นหลายแถว = INF-22) · "
                 "ตัวเลขและ true/false ใช้ไม่ได้"
+            ),
+        ),
+        "price": FieldSpec(
+            name="price",
+            parse=parse_price,
+            hint=(
+                "ราคาใหม่ = จำนวนเต็มบาท > 0 ตัวเลข 0-9 ล้วน (ไม่มีทศนิยม · ตัวคั่น · ฿) · "
+                "ต้องอยู่ในช่วง 1/5 ถึง 5 เท่าของราคาเดิม ไม่มีทางข้าม (A9-D4) · "
+                "ไม่ล้างลายเซ็น/สถานะเปิดขาย (A9-D2) · แถวที่ไม่ใช่ available "
+                "หรือมีคนจอง/ออร์เดอร์ค้างอยู่ถูกปฏิเสธทั้งไฟล์ (A9-D7)"
             ),
         ),
         "verified_at": FieldSpec(
@@ -472,7 +573,7 @@ def refuse_unwritable_value(field: str, value: Any) -> str | None:
     ไม่ดูว่าใบนั้นมีใน DB ไหม จึงอยู่ใน `parse_rows()` ได้ ซึ่งแปลว่ามันตัดสิน
     **ก่อนเปิด session**
 
-    ครอบทั้ง 4 ฟิลด์: `is_unique` (ADR-0019 D5/D6) · `verified_at`/`published_at`
+    ครอบทุกฟิลด์: `is_unique` (ADR-0019 D5/D6) · `verified_at`/`published_at`
     (ADR-0027 §AC-2 — **เฉพาะ** `UNSIGN`/`PUBLISH` เท่านั้นที่อ่านออกแต่เขียนไม่ได้)
 
     🔴 **G2 (code-critic รอบ 1 ของ INF-29)** — รุ่นก่อนของฟังก์ชันนี้ปฏิเสธ `KEEP`
@@ -533,7 +634,7 @@ def refuse_unwritable_value(field: str, value: Any) -> str | None:
             "เป็นของเส้นที่ 3 (manual_entry.py --commit ผ่าน publish=Y) ที่เดียว "
             "(ADR-0027 D7 · ADR-0013 D6) เส้นนี้ล้างค่าได้อย่างเดียว"
         )
-    return None  # condition_grade — ทุกค่าที่ parse ผ่านมาได้เขียนได้
+    return None  # condition_grade · price — ทุกค่าที่ parse ผ่านมาได้เขียนได้
 
 
 @dataclass(frozen=True)
@@ -805,6 +906,8 @@ class PosterState:
     values: dict[str, Any]
     status: "Any"  # PosterStatus — string annotation กันการ import ตอน module load
     front_image_count: int
+    # ชื่อเรื่อง — อ่านอย่างเดียว ใช้พิมพ์ในรายงาน dry-run ของแถวที่แก้ราคา (A9-D4)
+    title: str = ""
 
 
 class RowAction(str, Enum):
@@ -887,15 +990,15 @@ def plan_writes(
             continue
 
         rendered_current = {
-            name: render_value(state.values.get(name)) for name in WRITABLE_FIELDS
+            name: render_field(name, state.values.get(name)) for name in WRITABLE_FIELDS
         }
         field_writes: dict[str, Any] = {}
         overwrites: dict[str, tuple[str, str]] = {}
         unchanged: dict[str, str] = {}
         no_target: list[str] = []
 
-        # --- ฟิลด์โหมด VALUE: condition_grade · is_unique ---
-        for name in ("condition_grade", "is_unique"):
+        # --- ฟิลด์โหมด VALUE: condition_grade · is_unique · price ---
+        for name in VALUE_FIELDS:
             if name not in fields or name not in row.values:
                 continue
             current_value = state.values.get(name)
@@ -903,7 +1006,7 @@ def plan_writes(
                 no_target.append(name)
                 continue
             before = rendered_current[name]
-            after = render_value(row.values[name])
+            after = render_field(name, row.values[name])
             if before == after:
                 # ADR-0010 D8 — ค่าเท่าเดิมไม่ใช่การเขียน · นับเป็น write เมื่อไหร่
                 # ได้ audit ปลอมที่บอกว่ามีคนแก้ทั้งที่ไม่มีอะไรเปลี่ยน
@@ -914,9 +1017,7 @@ def plan_writes(
 
         # --- นโยบายความสด (ADR-0027 D6) — ล้างลายเซ็น/publish อัตโนมัติ ---
         # 🔴 ต้องมาก่อนสองบล็อก COMMAND ข้างล่าง เพื่อให้ SIGN ทับผลของมันได้ (D6)
-        cascade_triggers = tuple(
-            n for n in ("condition_grade", "is_unique") if n in field_writes
-        )
+        cascade_triggers = tuple(n for n in CASCADE_TRIGGER_FIELDS if n in field_writes)
         if cascade_triggers:
             for cascaded in ("verified_at", "published_at"):
                 before_cascade = rendered_current[cascaded]
@@ -1050,6 +1151,83 @@ def assert_no_row_targets_a_sold_poster(
         "🔴 การแก้เกรดของใบที่ขายแล้วไม่มีเครื่องมือรองรับ — เป็นผลที่ยอมรับแล้ว "
         "ไม่ใช่บั๊ก (ADR-0027 Amendment ครั้งที่ 2)"
     )
+
+
+def assert_price_changes_within_bounds(
+    rows: list[CorrectionRow], current: dict[uuid.UUID, PosterState]
+) -> None:
+    """ADR-0015 **A9-D4** — กันพิมพ์เลขผิดหลัก: ราคาใหม่ต้องอยู่ในช่วง
+    [ราคาเดิม ÷ 5 , ราคาเดิม × 5] — นอกช่วง = ปฏิเสธทั้งไฟล์ · **ไม่มี flag ข้าม** (OD-2)
+
+    ด่านที่ต้องรู้สถานะ DB (ราคาเดิม) จึงเรียกหลัง `_load_state()` ทั้ง dry-run และ
+    `--commit` · ราคาเดิม 0 (CHECK อนุญาต) ⇒ ราคาใหม่ใด ๆ > 0 เกิน 5 เท่าเสมอ ⇒ ปฏิเสธ
+    """
+    offenders: list[str] = []
+    for row in rows:
+        if "price" not in row.values:
+            continue
+        state = current.get(row.poster_uuid)
+        old = state.values.get("price") if state is not None else None
+        if old is None:
+            continue
+        new = Decimal(row.values["price"])
+        old = Decimal(old)
+        if new > old * PRICE_CHANGE_FACTOR or new * PRICE_CHANGE_FACTOR < old:
+            offenders.append(
+                f"บรรทัด {row.lineno} ({row.poster_uuid}): ราคาเดิม {render_price(old)} "
+                f"→ ใหม่ {render_price(new)}"
+            )
+    if offenders:
+        raise PrecheckError(
+            "ราคาใหม่ต่างจากราคาเดิมเกิน "
+            f"{PRICE_CHANGE_FACTOR} เท่า (หรือต่ำกว่า 1/{PRICE_CHANGE_FACTOR}) — "
+            "ปฏิเสธทั้งไฟล์ ไม่เขียนอะไรเลย (ADR-0015 A9-D4 · ไม่มี flag ข้าม — "
+            "น่าจะพิมพ์เลขผิดหลัก):\n  " + "\n  ".join(offenders)
+        )
+
+
+async def assert_price_rows_are_unheld(
+    session: Any,
+    plans: list[PlannedWrite],
+    current: dict[uuid.UUID, PosterState],
+) -> None:
+    """ADR-0015 **A9-D7** — แถวที่แผนจะเขียน `price` ต้อง "ไม่มีใครถือของอยู่"
+
+    ปฏิเสธ**ทั้งไฟล์**เมื่อแถวใดที่จะเขียน `price` (a) `status` ไม่ใช่ `available`
+    (b) มี reservation `active` — ไม่ว่าหมดเวลาแล้วหรือยัง (c) มีออร์เดอร์ที่ยังไม่จบ
+    (`order_repository.get_live_for_poster()` — นิยามเดียวกับ `uq_live_order_per_poster`)
+    · อ่านอย่างเดียว ไม่พลิก reservation ที่หมดเวลา ไม่เขียน `status` (ADR-0025 D5 ·
+    ADR-0033 D5) · ขอบเขต = แถวที่เขียน `price` เท่านั้น (แถวแก้เกรดล้วนเป็นพฤติกรรมเดิม — BL-204)
+
+    เรียกสองครั้ง: ตอนวางแผน (dry-run + commit) และ**ซ้ำใต้ล็อกแถว** (A9-D6 ข้อ 4)
+    """
+    from app.models.enums import PosterStatus
+
+    offenders: list[str] = []
+    for plan in plans:
+        if plan.action is not RowAction.WRITE or "price" not in plan.field_writes:
+            continue
+        poster_id = plan.row.poster_uuid
+        state = current[poster_id]
+        reasons: list[str] = []
+        if state.status is not PosterStatus.available:
+            reasons.append(f"status = {getattr(state.status, 'value', state.status)}")
+        if await reservation_repository.get_active_reservation(session, poster_id):
+            reasons.append("มี reservation active")
+        if await order_repository.get_live_for_poster(session, poster_id):
+            reasons.append("มีออร์เดอร์ที่ยังไม่จบ")
+        if reasons:
+            offenders.append(
+                f"บรรทัด {plan.row.lineno} ({poster_id}): " + " · ".join(reasons)
+            )
+    if offenders:
+        raise PrecheckError(
+            "แก้ราคาไม่ได้ — มีใบที่ไม่ได้อยู่ในสภาพที่ไม่มีใครถือของ ปฏิเสธทั้งไฟล์ "
+            "ไม่เขียนอะไรเลยแม้แถวอื่นจะถูกต้อง (ADR-0015 A9-D7):\n  "
+            + "\n  ".join(offenders)
+            + "\n\nรอให้ reservation/ออร์เดอร์จบก่อน แล้ว dry-run ใหม่ — เส้นนี้ไม่พลิก"
+            "สถานะของใคร"
+        )
 
 
 # ถ้อยคำสั้น ๆ ต่อ blocker สำหรับด่านก่อนเซ็น — ไม่ใช่การตัดสินซ้ำ (ตัดสินอยู่ที่
@@ -1257,9 +1435,7 @@ def audit_entries(plan: PlannedWrite) -> tuple[AuditEntry, ...]:
     มีคีย์ชุดเดียวกันเสมอ ⇒ ฟิลด์ที่อยู่ใน `overwrites` แต่**ไม่มี**คีย์คู่ใน
     `row.reasons` ต้องเป็นผลของ cascade (D6) เท่านั้น ไม่มีทางเป็นอย่างอื่น
     """
-    triggers = tuple(
-        n for n in ("condition_grade", "is_unique") if n in plan.overwrites
-    )
+    triggers = tuple(n for n in CASCADE_TRIGGER_FIELDS if n in plan.overwrites)
     cascade_reason = _cascade_reason(triggers) if triggers else None
 
     entries = []
@@ -1340,7 +1516,7 @@ def verify_corrections(
                         f"แต่อ่านกลับมาได้ {actual_value!r}"
                     )
                 continue
-            actual = render_value(actual_value)
+            actual = render_field(name, actual_value)
             if actual != after:
                 problems.append(
                     f"บรรทัด {plan.row.lineno}: {name} ควรเป็น {after!r} "
@@ -1401,11 +1577,77 @@ def assert_schema_ready(missing_columns: list[str], has_reason_column: bool) -> 
 # --------------------------------------------------------------------------
 
 
+def _on_the_shelf(state: PosterState) -> bool:
+    """ลูกค้าเห็นแถวนี้บนร้านอยู่ไหม — เรียก `poster_service.is_published()` ตัวเดียว
+    (อ่านแค่ `published_at` กับ `status`) ไม่เขียนเงื่อนไขซ้ำ"""
+    from types import SimpleNamespace
+
+    from app.services.poster_service import is_published
+
+    return is_published(
+        SimpleNamespace(  # type: ignore[arg-type]
+            published_at=state.values.get("published_at"), status=state.status
+        )
+    )
+
+
+def _report_price_changes(
+    plans: list[PlannedWrite], states: dict[uuid.UUID, PosterState]
+) -> None:
+    """ADR-0015 **A9-D4** — ต่อแถวที่แก้ราคา: ชื่อเรื่อง · เกรดหลังรอบนี้ · status ·
+    อยู่บนร้านไหม (**อ่านจาก DB ไม่ใช่จากใบงาน**) · ราคาเดิม → ใหม่ · ส่วนต่างบาท/ร้อยละ
+    · แล้วรายการ "แถวที่จะหลุดร้าน" แยก (A9-D2 · ADR-0027 D6)"""
+    priced = [p for p in plans if "price" in p.overwrites]
+    if priced:
+        print()
+        print(
+            f"แถวที่จะแก้ราคา {len(priced)} แถว (ข้อมูลจาก DB ตอนนี้ ไม่ใช่จากใบงาน):"
+        )
+        for plan in priced:
+            state = states[plan.row.poster_uuid]
+            before, after = plan.overwrites["price"]
+            grade_after = plan.row.values.get(
+                "condition_grade", state.values.get("condition_grade")
+            )
+            diff = Decimal(after) - Decimal(before)
+            percent = (
+                f"{diff / Decimal(before) * 100:+.1f}%" if Decimal(before) else "—"
+            )
+            print(
+                f"  บรรทัด {plan.row.lineno:>4}  {state.title!r}\n"
+                f"      เกรดหลังรอบนี้ : {getattr(grade_after, 'value', grade_after)}"
+                f" · status : {getattr(state.status, 'value', state.status)}"
+                f" · อยู่บนร้านตอนนี้ : {'ใช่' if _on_the_shelf(state) else 'ไม่'}\n"
+                f"      ราคา {before} → {after}  ส่วนต่าง {diff:+.2f} บาท ({percent})"
+            )
+    leaving = [
+        p
+        for p in plans
+        if "published_at" in p.overwrites and _on_the_shelf(states[p.row.poster_uuid])
+    ]
+    if leaving:
+        print()
+        print(
+            f"🔴 แถวที่จะหลุดร้านหลังรอบนี้ {len(leaving)} แถว "
+            "(published_at ถูกล้าง — ADR-0027 D6 / WITHDRAW):"
+        )
+        for plan in leaving:
+            state = states[plan.row.poster_uuid]
+            print(
+                f"  บรรทัด {plan.row.lineno:>4}  {state.title!r} ({plan.row.poster_uuid})"
+            )
+        print(
+            "  ↑ เปิดขายกลับด้วยเส้นที่ 3 (manual_entry.py publish=Y) หลังเซ็นรับใหม่ "
+            "— เส้นนี้ไม่ตั้ง published_at ให้"
+        )
+
+
 def _report(
     plans: list[PlannedWrite],
     target_label: str,
     fields: tuple[str, ...],
     committed: bool,
+    states: dict[uuid.UUID, PosterState] | None = None,
 ) -> None:
     planned = planned_field_counts(plans)
     by_action = {action: 0 for action in RowAction}
@@ -1418,9 +1660,7 @@ def _report(
     # "เซ็นรับ") ป้ายเดิม "แยกตามการกระทำ" สื่อว่าเป็น partition ซึ่งไม่จริง (low item
     # #2 ของ code-critic รอบ 1 ของ INF-29)
     overwritten = [
-        p
-        for p in plans
-        if any(n in p.overwrites for n in ("condition_grade", "is_unique"))
+        p for p in plans if any(n in p.overwrites for n in CASCADE_TRIGGER_FIELDS)
     ]
     signed = [
         p
@@ -1516,6 +1756,9 @@ def _report(
             "(value_before · reason)"
         )
 
+    if states is not None:
+        _report_price_changes(plans, states)
+
     no_target = [p for p in plans if p.no_target]
     if no_target:
         print()
@@ -1599,6 +1842,7 @@ async def _load_state(session: Any, poster_ids: list[uuid.UUID]) -> dict:
             Poster.id,
             *[getattr(Poster, n) for n in WRITABLE_FIELDS],
             Poster.status,
+            Poster.title,
             # FILTER ของ PostgreSQL — นับเฉพาะรูปหน้าใบในการ query รอบเดียวกัน
             # ไม่ต้องยิงเพิ่ม (ทรงเดียวกับ manual_entry._load_state()) — ADR-0027 D3
             # ต้องรู้ front_image_count เพื่อด่านก่อนเซ็น
@@ -1614,9 +1858,12 @@ async def _load_state(session: Any, poster_ids: list[uuid.UUID]) -> dict:
     for row in result.all():
         poster_id, *rest = row
         values = dict(zip(WRITABLE_FIELDS, rest[: len(WRITABLE_FIELDS)], strict=True))
-        status, front_image_count = rest[len(WRITABLE_FIELDS) :]
+        status, title, front_image_count = rest[len(WRITABLE_FIELDS) :]
         state[poster_id] = PosterState(
-            values=values, status=status, front_image_count=front_image_count
+            values=values,
+            status=status,
+            front_image_count=front_image_count,
+            title=title,
         )
     return state
 
@@ -1670,9 +1917,65 @@ def _plan_digest_input(plans: list[PlannedWrite]) -> str:
     return repr(parts)
 
 
+class PlanChangedUnderLock(PrecheckError):
+    """แผนที่คำนวณใหม่ใต้ล็อกแถวไม่เท่ากับแผนที่ผ่านด่านมา (ADR-0015 A9-D6 ข้อ 3)
+    — DB ขยับระหว่างรอคน · ไม่เขียนอะไร ให้คนรัน dry-run ใหม่"""
+
+
+async def _lock_rows_and_recheck(
+    session: Any,
+    rows: list[CorrectionRow],
+    plans: list[PlannedWrite],
+    fields: tuple[str, ...],
+    *,
+    signed_at: datetime,
+    counts: dict[uuid.UUID, int | None] | None,
+) -> dict[uuid.UUID, Any]:
+    """ADR-0015 **A9-D6** ข้อ 2–4 — ล็อกทุกแถวที่แผนจะเขียน แล้วตรวจแผนซ้ำใต้ล็อก
+
+    เรียกหลังด่าน ①–⑧ · TOTP · การพิมพ์ชื่อ target ผ่านหมดแล้วเท่านั้น (ห้ามถือล็อก
+    ระหว่างรอคน) · ล็อกด้วย `poster_repository.get_for_update()` ตัวเดิม **เรียงตาม id**
+    (ลำดับเดียวทั้งระบบ — ไม่มี deadlock ระหว่างสองรอบ/กับเส้นทางจอง) · ล็อกเฉพาะ
+    ตาราง `posters` (สมอของ ADR-0033 D3) ไม่ล็อก `reservations`/`orders`
+
+    ใต้ล็อก: อ่านสถานะซ้ำ → คำนวณแผนใหม่ → ต้องเท่ากับแผนเดิม**ทุกตัวอักษร**
+    (`PlannedWrite` เทียบทั้งก้อน รวมค่าเดิมของทุกฟิลด์) ไม่เท่า = `PlanChangedUnderLock`
+    → ผู้เรียก rollback + audit `failed` · ผ่านแล้วตรวจด่าน sold / ก่อนเซ็น / กันเลขผิดหลัก
+    / A9-D7 ซ้ำบนสถานะที่เพิ่งอ่าน คืน `Poster` ที่ล็อกไว้ให้ผู้เรียกเขียนต่อ
+    """
+    locked: dict[uuid.UUID, Any] = {}
+    for poster_id in sorted(
+        p.row.poster_uuid for p in plans if p.action is RowAction.WRITE
+    ):
+        poster = await poster_repository.get_for_update(session, poster_id)
+        if poster is None:
+            raise PlanChangedUnderLock(
+                f"ใบ {poster_id} หายไประหว่างรอ — ไม่เขียนอะไร รัน dry-run ใหม่"
+            )
+        locked[poster_id] = poster
+
+    fresh_state = await _load_state(session, [r.poster_uuid for r in rows])
+    fresh_plans = plan_writes(rows, fresh_state, fields, signed_at=signed_at)
+    if fresh_plans != plans:
+        changed = [
+            f"บรรทัด {old.row.lineno} ({old.row.poster_uuid})"
+            for old, new in zip(plans, fresh_plans, strict=True)
+            if old != new
+        ]
+        raise PlanChangedUnderLock(
+            "สถานะใน DB ขยับหลังผ่านด่านและก่อนเขียน — แผนที่คำนวณใหม่ใต้ล็อกไม่ตรงกับ"
+            "แผนที่ผ่านด่านมา ไม่เขียนอะไรเลย (ADR-0015 A9-D6) · รัน dry-run ใหม่:\n  "
+            + "\n  ".join(changed)
+        )
+    assert_no_row_targets_a_sold_poster(rows, fresh_state)
+    assert_signable(rows, fresh_state, counts, signed_at=signed_at)
+    assert_price_changes_within_bounds(rows, fresh_state)
+    await assert_price_rows_are_unheld(session, fresh_plans, fresh_state)
+    return locked
+
+
 async def run(args: argparse.Namespace, target_label: str, *, now: datetime) -> int:
     from app.core.database import async_session_maker
-    from app.models.poster import Poster
     from app.models.poster_attribute_review import PosterAttributeReview
     from scripts import _production_gate
     from scripts._audit import AuditWriteFailed, append_audit_line
@@ -1718,8 +2021,12 @@ async def run(args: argparse.Namespace, target_label: str, *, now: datetime) -> 
             # อยู่ใน posters.id ของ target นี้ ก่อนแตะด่านก่อนเซ็นต่อไป
             await assert_counts_belong_to_target(session, counts)
         assert_signable(rows, current, counts, signed_at=args.reviewed_at)
+        # ADR-0015 A9-D4 — ด่านที่ต้องรู้ราคาเดิม (ทั้ง dry-run และ --commit)
+        assert_price_changes_within_bounds(rows, current)
 
         plans = plan_writes(rows, current, fields, signed_at=args.reviewed_at)
+        # ADR-0015 A9-D7 — แถวที่จะเขียน price ต้องไม่มีใครถือของ (ตรวจอีกรอบใต้ล็อก)
+        await assert_price_rows_are_unheld(session, plans, current)
 
         gate_result = None
         digest = ""
@@ -1745,7 +2052,7 @@ async def run(args: argparse.Namespace, target_label: str, *, now: datetime) -> 
             print(f"\nplan-hash (ใช้กับ --plan-hash ตอน --commit): {digest}")
             args.reviewed_by = gate_result.actor_email  # OD-4
 
-        _report(plans, target_label, fields, committed=args.commit)
+        _report(plans, target_label, fields, committed=args.commit, states=current)
         if not args.commit:
             return 0
 
@@ -1785,12 +2092,19 @@ async def run(args: argparse.Namespace, target_label: str, *, now: datetime) -> 
                 return 1
 
         try:
+            # ADR-0015 A9-D6 — ล็อกแถว + ตรวจแผนซ้ำใต้ล็อก **ก่อน** เขียนอะไรทั้งสิ้น
+            locked = await _lock_rows_and_recheck(
+                session,
+                rows,
+                plans,
+                fields,
+                signed_at=args.reviewed_at,
+                counts=counts,
+            )
             for plan in plans:
                 if plan.action is not RowAction.WRITE:
                     continue
-                poster = await session.get(Poster, plan.row.poster_uuid)
-                if poster is None:  # pragma: no cover — plan บอกว่ามีแล้ว
-                    continue
+                poster = locked[plan.row.poster_uuid]
 
                 for name, value in plan.field_writes.items():
                     if name not in WRITABLE_FIELDS:  # pragma: no cover — fail-closed
@@ -1815,8 +2129,9 @@ async def run(args: argparse.Namespace, target_label: str, *, now: datetime) -> 
 
             await session.commit()
         except Exception as exc:
+            # ปล่อยล็อกแถวเสมอ ไม่ว่า target ไหน (A9-D6) — ไม่ใช่เฉพาะตอนมี audit
+            await session.rollback()
             if audit_path is not None:
-                await session.rollback()
                 try:
                     append_audit_line(
                         audit_path,
@@ -1877,7 +2192,7 @@ def main() -> int:
         help=(
             "จำกัดรอบนี้ให้ทับเฉพาะฟิลด์ที่ระบุ — ระบุซ้ำได้หลายครั้ง · "
             f"รับได้เฉพาะ {' · '.join(WRITABLE_FIELDS)} · "
-            "ไม่ใส่ = ทั้งสี่ฟิลด์ · **ไม่มีรูปแบบที่แปลว่า 'ทุกฟิลด์' แบบเปิดกว้าง** "
+            "ไม่ใส่ = ทั้งห้าฟิลด์ · **ไม่มีรูปแบบที่แปลว่า 'ทุกฟิลด์' แบบเปิดกว้าง** "
             "โดยเจตนา (ADR-0010 A-D2 ข้อ 6) · ไม่ว่าจะระบุอะไร ด่าน reason ยังตรวจ"
             "ทั้งไฟล์เสมอ และ cascade ของ D6 ไม่ฟังแฟล็กนี้เลย"
         ),
