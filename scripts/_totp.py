@@ -83,6 +83,29 @@ def _write_last_accepted_step(replay_file: Path, step: int) -> None:
         ) from exc
 
 
+def _require_ascii_six_digits(code: object) -> None:
+    """BL-174 — รหัสต้องเป็นตัวเลข ASCII `0-9` หกหลักเป๊ะ ๆ ก่อนจะแตะอะไรอย่างอื่น
+
+    🔴 **ปฏิเสธ ไม่ normalize** — เลขไทย `๑๒๓๔๕๖` ไม่ถูกแปลงเป็น `123456` แล้วลองเทียบ (ค่าที่
+    ผู้ใช้พิมพ์ขณะแป้นผิดภาษาคือสัญญาณว่าอาจพิมพ์อย่างอื่นปนมาด้วย — fail-closed) · ต้องเช็ค
+    `isascii()` คู่กับ `isdigit()` เสมอ เพราะ `str.isdigit()` เดี่ยว ๆ รับเลขไทย/เลขเต็มความกว้าง
+    · ก่อนหน้านี้ `hmac.compare_digest()` โยน `TypeError` ใส่ `str` ที่มีอักขระนอก ASCII
+    ทำให้คนรันเห็น traceback แทนคำอธิบาย (fail-closed ถูกทางอยู่แล้ว แค่ข้อความอ่านไม่ออก)
+
+    เรียกก่อน `_read_last_accepted_step()` และก่อน `_write_last_accepted_step()` ทุกกรณี ⇒
+    รหัสที่ผิดรูปไม่แตะไฟล์ replay เลย (ไม่อ่าน ไม่เขียน) และไม่เผา step ของรหัสที่ถูก
+    """
+    if not (
+        isinstance(code, str)
+        and code.isascii()
+        and code.isdigit()
+        and len(code) == DIGITS
+    ):
+        raise PrecheckError(
+            "รหัส TOTP ต้องเป็นตัวเลข 0-9 หกหลัก — ตรวจว่าแป้นเป็นภาษาอังกฤษ"
+        )
+
+
 def verify(
     secret_b32: str,
     code: str,
@@ -94,12 +117,15 @@ def verify(
     """ยืนยัน `code` เทียบ `secret_b32` ที่เวลา `at` ± `window` step · กัน replay
 
     ปฏิเสธ (`PrecheckError`) เมื่อ:
+      - `code` ไม่ใช่ตัวเลข ASCII 0-9 หกหลัก (BL-174 — ก่อนแตะไฟล์ replay)
       - `code` ไม่ตรงกับ TOTP ที่ step ใดใน [-window, +window]
       - step ที่ตรง (ถ้าเจอ) ≤ step ล่าสุดที่เคยยอมรับแล้ว (replay)
 
     ยอมรับแล้วต้อง**บันทึก step นั้นทันที** ก่อน return — ไม่งั้น code เดิมใช้ซ้ำได้
     ในโอกาสถัดไปที่ `verify()` ถูกเรียกก่อนไฟล์ replay ถูกเขียน
     """
+    _require_ascii_six_digits(code)
+
     current_step = _step_of(at)
     last_accepted = _read_last_accepted_step(replay_file)
 
