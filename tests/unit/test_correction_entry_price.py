@@ -24,6 +24,7 @@ from scripts.seed.correction_entry import (
     PosterState,
     RowAction,
     assert_price_changes_within_bounds,
+    assert_signable,
     audit_entries,
     parse_price,
     parse_rows,
@@ -91,6 +92,13 @@ def test_a_whole_baht_amount_is_read_as_that_exact_decimal(raw: str) -> None:
         "890บาท",
         "๑๔๙๐",  # เลขไทย — str.isdigit() รับ แต่ราคาต้องไม่รับ
         "１４９０",  # เลขเต็มความกว้าง
+        # 🔴 INF-60 critic L-2 — เลขปนภาษา: ตัวแรกเป็น ASCII `1` ผ่าน `[1-9]` ได้ ที่เหลือเป็นเลข
+        # Unicode ซึ่ง `\d` (ไม่มี re.ASCII) รับและ `Decimal()` อ่านเป็น 1490 ได้ — ชุดเลขไทยล้วน
+        # ข้างบนไม่จับ mutant นั้นเพราะตายที่ตัวแรกอยู่แล้ว
+        "1๔๙๐",
+        "1４９０",
+        "1490๐",
+        "14٩0",  # เลขอาหรับ-อินดิก
         "0890",  # ขึ้นต้นด้วย 0 — กำกวมกับฐานแปด/พิมพ์ผิด
         "1e3",
         "abc",
@@ -306,8 +314,8 @@ def test_the_read_back_reports_a_price_that_did_not_land() -> None:
 # --------------------------------------------------------------------------
 
 
-def _report_text(plans, states, capsys) -> str:
-    mod._report(plans, "test", mod.WRITABLE_FIELDS, committed=False, states=states)
+def _report_text(plans, states, capsys, fields=mod.WRITABLE_FIELDS) -> str:
+    mod._report(plans, "test", fields, committed=False, states=states)
     return capsys.readouterr().out
 
 
@@ -353,12 +361,28 @@ def test_a_grade_change_on_a_published_row_is_listed_as_leaving_the_shelf(
 
 
 def test_a_row_that_is_not_on_the_shelf_is_not_reported_as_leaving_it(capsys) -> None:
-    states = {PID: _state(title="DRAFT", verified_at=None, published_at=None)}
+    """🔴 INF-60 critic L-3(ข) — ของเดิมใช้ใบที่ไม่เคย publish ⇒ แผนไม่มี `published_at` ให้ล้าง
+    อยู่แล้ว เทสจึงเขียวแม้ถอด `_on_the_shelf` ออก · ตัวนี้ใช้ใบที่ `published_at` **มีค่า** (แผนล้าง
+    มันจริง) แต่ `status = draft` ⇒ ลูกค้าไม่เห็นอยู่แล้ว ไม่ใช่ "หลุดร้าน"
+
+    positive control: ใบ available หน้าตาเดียวกันทุกอย่างต้องถูกลงรายการ — พิสูจน์ว่าแผนล้าง
+    `published_at` จริงทั้งสองกรณี สิ่งเดียวที่ต่างคือ status
+    """
     row = _row(
         {"condition_grade": PosterCondition.fine}, {"condition_grade": WHY_GRADE}
     )
-    plans = plan_writes([row], states, signed_at=REVIEWED_AT)
-    assert "แถวที่จะหลุดร้าน" not in _report_text(plans, states, capsys)
+    on_shelf = {PID: _state(title="LIVE")}
+    draft = {PID: _state(title="DRAFT", status=PosterStatus.draft)}
+
+    live_plans = plan_writes([row], on_shelf, signed_at=REVIEWED_AT)
+    draft_plans = plan_writes([row], draft, signed_at=REVIEWED_AT)
+    assert "published_at" in live_plans[0].overwrites
+    assert "published_at" in draft_plans[0].overwrites
+
+    assert "แถวที่จะหลุดร้านหลังรอบนี้ 1 แถว" in _report_text(
+        live_plans, on_shelf, capsys
+    )
+    assert "แถวที่จะหลุดร้าน" not in _report_text(draft_plans, draft, capsys)
 
 
 def test_the_report_marks_a_non_public_status_as_not_on_the_shelf(capsys) -> None:
@@ -371,3 +395,92 @@ def test_the_report_marks_a_non_public_status_as_not_on_the_shelf(capsys) -> Non
     assert "status : draft" in out
     assert "อยู่บนร้านตอนนี้ : ไม่" in out
     assert "อยู่บนร้านตอนนี้ : ใช่" not in out
+
+
+# --------------------------------------------------------------------------
+# INF-60 critic M-1 — รายงานและด่านก่อนเซ็นอ่าน "สิ่งที่แผนจะเขียนจริง" ไม่ใช่ใบงานตรง ๆ
+# --------------------------------------------------------------------------
+
+
+def _grade_and_price_row() -> CorrectionRow:
+    return _row(
+        {"condition_grade": PosterCondition.fine, "price": Decimal(1490)},
+        {"condition_grade": WHY_GRADE, "price": WHY_PRICE},
+    )
+
+
+def test_the_grade_after_the_round_is_the_one_the_plan_writes_not_the_one_in_the_sheet(
+    capsys,
+) -> None:
+    """`--field price` บนแถวที่ใบงานมีเกรดด้วย — เกรดไม่ถูกเขียน รายงานต้องพิมพ์เกรดจาก DB"""
+    states = {PID: _state(condition_grade=PosterCondition.very_fine)}
+    plans = plan_writes(
+        [_grade_and_price_row()], states, ("price",), signed_at=REVIEWED_AT
+    )
+    assert (
+        "condition_grade" not in plans[0].field_writes
+    )  # positive: เกรดไม่ถูกเขียนจริง
+    out = _report_text(plans, states, capsys)
+    assert "เกรดหลังรอบนี้ : very_fine" in out
+    assert "เกรดหลังรอบนี้ : fine" not in out
+
+
+def test_the_grade_after_the_round_follows_the_plan_when_the_grade_is_written(
+    capsys,
+) -> None:
+    states = {PID: _state(condition_grade=PosterCondition.very_fine)}
+    plans = plan_writes([_grade_and_price_row()], states, signed_at=REVIEWED_AT)
+    assert plans[0].field_writes["condition_grade"] is PosterCondition.fine
+    out = _report_text(plans, states, capsys)
+    assert "เกรดหลังรอบนี้ : fine" in out
+    assert "เกรดหลังรอบนี้ : very_fine" not in out
+
+
+def test_a_field_filled_in_the_sheet_but_closed_by_the_flag_is_warned_about(
+    capsys,
+) -> None:
+    states = {PID: _state()}
+    plans = plan_writes(
+        [_grade_and_price_row()], states, ("price",), signed_at=REVIEWED_AT
+    )
+    assert mod.fields_filled_but_closed_by_flag(plans, ("price",)) == [
+        (2, "condition_grade")
+    ]
+    out = _report_text(plans, states, capsys, fields=("price",))
+    assert "ถูก --field ตัดออก 1 ช่อง" in out
+    assert "บรรทัด    2  condition_grade" in out
+
+
+def test_no_warning_when_every_filled_field_is_open(capsys) -> None:
+    states = {PID: _state()}
+    plans = plan_writes([_grade_and_price_row()], states, signed_at=REVIEWED_AT)
+    assert mod.fields_filled_but_closed_by_flag(plans, mod.WRITABLE_FIELDS) == []
+    assert "ถูก --field ตัดออก" not in _report_text(plans, states, capsys)
+
+
+def test_a_grade_in_the_sheet_that_is_not_written_cannot_make_a_signature_pass() -> (
+    None
+):
+    """fail-open ชนิดเดียวกับ M-1 — `--field verified_at` กับใบงานที่มีเกรดไว้: ใบใน DB ไม่มีเกรด
+    และเกรดในใบงานไม่ถูกเขียน ⇒ เซ็นไม่ได้ (positive: เปิด `condition_grade` ด้วยก็ผ่าน)
+    """
+    row = _row(
+        {"verified_at": "SIGN", "condition_grade": PosterCondition.fine},
+        {"verified_at": "ตรวจครบแล้ว", "condition_grade": WHY_GRADE},
+    )
+    states = {PID: _state(condition_grade=None)}
+    counts = {PID: 1}
+
+    assert_signable([row], states, counts, signed_at=REVIEWED_AT)  # ไม่ระบุ = ทุกฟิลด์
+    assert_signable(
+        [row],
+        states,
+        counts,
+        signed_at=REVIEWED_AT,
+        fields=("verified_at", "condition_grade"),
+    )
+    with pytest.raises(PrecheckError) as exc:
+        assert_signable(
+            [row], states, counts, signed_at=REVIEWED_AT, fields=("verified_at",)
+        )
+    assert "NO_CONDITION_GRADE" in str(exc.value) or "เกรด" in str(exc.value)

@@ -1073,42 +1073,6 @@ percent-encode (รหัสผ่านจริงมีโอกาสมี�
    ถ้าบรรทัด `committed` เขียนไม่สำเร็จ (สคริปต์คืน 1 พร้อมข้อความ "ห้ามรันซ้ำ") ให้คัดลอก id
    จากจอทันที — แถวถูกสร้างจริงแล้ว
 
-### 7.3a เส้นที่ 5 (correction) แก้ราคาบน production — ใบงานเขียนมือ (ADR-0015 Amendment 9 · INF-60)
-
-`make_correction_sheet.py` **ไม่เปิด production** (INF-49 AC-7(ค) · A3-D1 ข้อ 3 — ไม่เปลี่ยนใน
-INF-60) ⇒ ใบงานของรอบนี้ **เขียนมือ** (ทรงเดียวกับ A8 OD-5) · **ไม่มีไฟล์ใบงาน CSV ของ production
-ใน git** — วางที่ `${SCRIPTS_HOST_PATH}/seed/` บน host ตามข้อ 3 ของ §7.3 ข้างล่าง
-
-**header ขั้นต่ำ** = คอลัมน์บังคับของเส้นที่ 5 (`REQUIRED_COLUMNS` — `poster_uuid` + คู่ ค่า/เหตุผล
-ของทั้งห้าฟิลด์) · ช่องที่ไม่แก้ **เว้นว่างทั้งคู่** · คอลัมน์ช่วยจำ (`title` · `image_url` · `current_*`)
-ไม่บังคับ และสคริปต์ **ไม่อ่าน** อยู่แล้ว:
-
-```csv
-poster_uuid,condition_grade,condition_grade_reason,is_unique,is_unique_reason,price,price_reason,verified_at,verified_at_reason,published_at,published_at_reason
-<uuid เต็ม 36 ตัว จาก stdout/audit ของรอบก่อน — ไม่ใช่ 8 ตัวแรก>,,,,,1490,"ลดตามเกรด very_fine ขั้นละ 400 จากฐาน mint 1,890",,,,
-```
-
-- `id` คัดลอกจาก stdout / audit ของรอบก่อน (ชื่อเรื่องซ้ำกันได้ — `c384ff0f` กับลูก `008cdc60` ชื่อเหมือนกัน) ·
-  **ตัวตนของแถวยืนยันจาก dry-run** ที่พิมพ์ title · เกรดหลังรอบนี้ · status · อยู่บนร้านไหม ·
-  ราคาเดิม → ใหม่ (อ่านจาก DB ไม่ใช่จากใบงาน) — **อ่านทุกบรรทัดก่อนใส่ `--commit`**
-- ราคา = จำนวนเต็มบาท ตัวเลข 0-9 ล้วน (ไม่มี `,` `฿` ทศนิยม) · ต้องไม่เกิน 5 เท่า/ต่ำกว่า 1/5 ของราคาเดิม
-- **แถวที่แก้เกรดหลุดร้าน** (D6) — ต้องตามด้วยเส้นที่ 3 `publish=Y` ในรอบถัดไป ไม่งั้นของไม่ขึ้นร้าน
-  (เช่น RAGNAROK `641dd653`: `condition_grade` + `price` ในแถวเดียว → `SIGN` ในแถวเดียวกันได้ →
-  แล้วเส้นที่ 3 `publish=Y` · `SIGN` ต้องมี `--counts` ตาม §7.3)
-- dry-run กับ `--commit` อยู่บน `IMAGE_TAG` เดียวกัน · ต้อง release + deploy ก่อนรันจริง (⑧ · A5-D4)
-
-```bash
-# 1–3 ทำตาม §7.2 (backup → dry-run จด plan-hash → commit) ด้วย lane นี้:
-docker exec -it posternung-production-app \
-  python scripts/seed/poster_ops.py correction apply \
-  --target production --actor <อีเมลแอดมิน google> \
-  --reviewed-at <เวลาที่ตัดสินใจ ISO-8601 พร้อม timezone> \
-  --file /app/scripts/seed/correction-entry-prod-price.csv \
-  --audit-log /app/var/ops/audit/correction.jsonl
-# commit: เพิ่ม --commit --plan-hash "$H1" --backup-ref "/app/var/ops/backups/$B1"
-#         (--reviewed-at ต้องเท่ากับ dry-run เป๊ะ · TOTP รหัสใหม่ · ไม่ใส่ --counts ถ้าไม่มีแถว SIGN)
-```
-
 ### 7.3 เส้นที่ 5 (correction) บน production — `--counts` เพิ่มไฟล์ที่สอง (ADR-0015 Amendment 5 · INF-50)
 
 digest ④ ของเส้นที่ 5 (`plan-hash`) **ผูกกับเนื้อไฟล์ `--counts` ด้วย** เมื่อใบงาน
@@ -1167,9 +1131,10 @@ correction มีแถวสั่ง `SIGN` (ไม่มีแถว SIGN = d
    beat ก่อนซ้ำ แม้ยังไม่เกิน 60 นาทีของด่าน ⑦ · แต่ละ commit จึงมีจุดย้อนที่สะท้อนสภาพ
    *ก่อน beat นั้นพอดี* · ตรวจ header ก่อนส่ง: `head -c5 /backups/$B1` ต้องได้ `PGDMP`
 9. **สลับแป้นเป็นภาษาอังกฤษก่อนพิมพ์ TOTP ทุกครั้ง** — ตัวเลขที่พิมพ์ขณะแป้นไทยเป็น
-   อักขระไทย ⇒ วันนี้ได้ `TypeError` traceback ที่ `scripts/_totp.py` (fail-closed ก่อน
-   เขียนอะไร · audit ไม่มีบรรทัด · replay ยังไม่ถูกบันทึก แต่ต้องรันทั้งคำสั่งใหม่) ·
-   ข้อความที่อ่านเข้าใจแทน traceback = `BL-174` ของ workspace
+   อักขระไทย ⇒ ถูกปฏิเสธด้วย `PrecheckError` "รหัส TOTP ต้องเป็นตัวเลข 0-9 หกหลัก — ตรวจว่าแป้น
+   เป็นภาษาอังกฤษ" (BL-174 · เดิมเป็น `TypeError` traceback) · fail-closed เหมือนเดิม: ไม่แปลงเลขไทย
+   เป็นเลขอารบิก · ไม่เขียนอะไร · audit ไม่มีบรรทัด · ไฟล์ replay ไม่ถูกแตะ (รหัสที่ถูกยังใช้ได้) —
+   แต่ต้องรันทั้งคำสั่งใหม่
 
 ```bash
 docker exec -it posternung-production-app \
@@ -1181,6 +1146,106 @@ docker exec -it posternung-production-app \
   --audit-log /app/var/ops/audit/correction.jsonl
 # … --commit ตามข้อ 2–3 ของ §7.2 ทุกประการ + --file/--counts เดิมเป๊ะ (ข้อ 5 ข้างบน)
 ```
+
+### 7.3a เส้นที่ 5 (correction) แก้ราคาบน production — ใบงานเขียนมือ (ADR-0015 Amendment 9 · INF-60)
+
+`make_correction_sheet.py` **ไม่เปิด production** (INF-49 AC-7(ค) · A3-D1 ข้อ 3 — ไม่เปลี่ยนใน
+INF-60) ⇒ ใบงานของรอบนี้ **เขียนมือ** (ทรงเดียวกับ A8 OD-5) · **ไม่มีไฟล์ใบงาน CSV ของ production
+ใน git** — วางที่ `${SCRIPTS_HOST_PATH}/seed/` บน host ตามข้อ 3 ของ §7.3 ข้างบน แล้วอ้างด้วย
+path ฝั่งคอนเทนเนอร์ `/app/scripts/seed/<ชื่อไฟล์>.csv`
+
+**header ขั้นต่ำ** = คอลัมน์บังคับของเส้นที่ 5 (`REQUIRED_COLUMNS` — `poster_uuid` + คู่ ค่า/เหตุผล
+ของทั้งห้าฟิลด์) · ช่องที่ไม่แก้ **เว้นว่างทั้งคู่** · คอลัมน์ช่วยจำ (`title` · `image_url` · `current_*`)
+ไม่บังคับ และสคริปต์ **ไม่อ่าน** อยู่แล้ว:
+
+```csv
+poster_uuid,condition_grade,condition_grade_reason,is_unique,is_unique_reason,price,price_reason,verified_at,verified_at_reason,published_at,published_at_reason
+<uuid เต็ม 36 ตัว>,,,,,1490,"ลดตามเกรด very_fine ขั้นละ 400 จากฐาน mint 1,890",,,,
+```
+
+- `uuid` คัดลอกจาก stdout / audit ของรอบก่อนเป็น **uuid เต็ม** (ไม่ใช่ 8 ตัวแรก — ชื่อเรื่องซ้ำกันได้
+  `c384ff0f` กับลูก `008cdc60` ชื่อเหมือนกัน) · **ตัวตนของแถวยืนยันจาก dry-run** ที่พิมพ์ title ·
+  เกรดหลังรอบนี้ · status · อยู่บนร้านไหม · ราคาเดิม → ใหม่ (อ่านจาก DB ไม่ใช่จากใบงาน) —
+  **อ่านทุกบรรทัดก่อนใส่ `--commit`**
+- ราคา = จำนวนเต็มบาท ตัวเลข 0-9 ล้วน (ไม่มี `,` `฿` ทศนิยม) · ต้องไม่เกิน 5 เท่า/ต่ำกว่า 1/5 ของราคาเดิม
+- ถ้าใช้ `--field` จำกัดฟิลด์ แล้วใบงานมีช่องที่กรอกแต่ถูกตัดออก dry-run จะพิมพ์
+  `⚠️ มีช่องที่กรอกไว้แต่ถูก --field ตัดออก` พร้อมบรรทัด/ชื่อช่อง — ไม่ใช่ error แต่ช่องเหล่านั้นไม่ถูกเขียน
+- แถวที่แก้ **เฉพาะราคา** อยู่บนร้านต่อ (A9-D2) ไม่ต้องทำอะไรเพิ่ม · แถวที่แก้ **เกรด** (หรือ
+  `is_unique`) หลุดร้านตาม D6 — ดู "ขั้น 5" ข้างล่าง
+
+**ลำดับต่อรอบ** (ตัวแปรเหล่านี้แทน placeholder — ตั้งค่าครั้งเดียวต่อ shell session บน host แล้ว
+ตรวจด้วย `echo` ก่อนใช้ · `<…>` ลอกไปวางตรง ๆ ใน bash จะถูกอ่านเป็น redirect ดูข้อ 7 ของ §7.3):
+
+```bash
+ACTOR='admin@example.com'                      # แทนด้วยอีเมลแอดมิน google ของคุณ
+REVIEWED_AT='...'                              # แทน ... ด้วยเวลาที่ตัดสินใจจริง ISO-8601 พร้อม timezone · ห้ามอยู่ในอนาคต · ค่าเดียวกันทั้ง dry-run และ commit (ไม่ใส่ตัวอย่างเวลาที่ก๊อปรันได้ — ADR-0010 D5)
+FILE=/app/scripts/seed/correction-entry-prod-price.csv
+echo "$ACTOR" "$REVIEWED_AT" "$FILE"
+
+# 1. backup ใหม่ก่อน commit ทุกครั้ง (ชุดเดียวกับ §7.2 ข้อ 1 — ครอบ posters + poster_attribute_reviews
+#    ซึ่งคือสองตารางที่รอบนี้เขียน)
+docker exec posternung-production-db sh -c \
+  'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+   -t posters -t poster_attribute_reviews -t poster_images \
+   -f "/backups/$(date -u +%Y%m%dT%H%M%SZ).dump"'
+B1=$(docker exec posternung-production-db sh -c 'ls -t /backups | head -1'); echo "$B1"
+docker exec posternung-production-db sh -c "head -c5 /backups/$B1"; echo   # ต้องได้ PGDMP
+
+# 2. dry-run — อ่านบล็อก "แถวที่จะแก้ราคา" และ "แถวที่จะหลุดร้าน" ทุกบรรทัด แล้วจด plan-hash
+docker exec -it posternung-production-app \
+  python scripts/seed/poster_ops.py correction apply \
+  --target production --actor "$ACTOR" --reviewed-at "$REVIEWED_AT" \
+  --file "$FILE" \
+  --audit-log /app/var/ops/audit/correction.jsonl
+H1='...'   # แทน ... ด้วย plan-hash ที่พิมพ์ (ใส่ใน quote) · ตรวจด้วย echo "$H1"
+
+# 3. commit — TOTP รหัสรอบใหม่ (รอบ dry-run ถูกเผาแล้ว) · พิมพ์ production ซ้ำเมื่อถูกถาม
+docker exec -it posternung-production-app \
+  python scripts/seed/poster_ops.py correction apply \
+  --target production --actor "$ACTOR" --reviewed-at "$REVIEWED_AT" \
+  --file "$FILE" \
+  --audit-log /app/var/ops/audit/correction.jsonl \
+  --commit --plan-hash "$H1" --backup-ref "/app/var/ops/backups/$B1"
+# ไม่ใส่ --counts ถ้าไม่มีแถวสั่ง SIGN · มีแถว SIGN ต้องใส่ --counts เหมือน §7.3 ทั้ง dry-run และ commit
+
+# 4. ตรวจ audit บน host — ไม่มีราคาอยู่ในนี้โดยตั้งใจ (A9-D8) ประวัติราคาอยู่ที่ poster_attribute_reviews
+tail -2 /opt/posternung-ops/audit/correction.jsonl
+```
+
+**ขั้น 5 — แถวที่แก้เกรดแล้วหลุดร้าน ต้องตามด้วยเส้นที่ 3 `publish=Y` (ไม่งั้นของไม่กลับขึ้นร้าน)**
+`SIGN` ในเส้นที่ 5 คืนลายเซ็น (`verified_at`) แต่ **ไม่คืน `published_at`** — การ *เปิดขาย* เป็นของ
+เส้นที่ 3 ที่เดียว:
+
+```
+เส้นที่ 5  แก้เกรด + ราคา + SIGN (แถวเดียวกันได้ · ต้อง --counts)  →  เส้นที่ 3  publish=Y
+```
+
+ใบงานเส้นที่ 3 เขียนมือ — header ขั้นต่ำ = `REQUIRED_COLUMNS` ของ `manual_entry.py` + `count_actual`
+(ว่าง = `UNKNOWN_COUNT` ⇒ publish ไม่ผ่าน) · ช่องที่ไม่เกี่ยวเว้นว่าง:
+
+```csv
+poster_uuid,condition_grade,year,poster_type,restoration_status,tmdb_id,width_in,height_in,count_actual,publish
+<uuid เต็ม 36 ตัว>,,,,,,,,1,Y
+```
+
+เงื่อนไขที่ด่านของเส้นที่ 3 ตรวจ (ปฏิเสธทั้งไฟล์ถ้าไม่ผ่าน): ใบมี `condition_grade` ใน DB อยู่แล้ว
+(ไม่ต้องกรอกซ้ำ) · มี `verified_at` (ได้จากการ SIGN ข้างบน) · มีรูป FRONT · `count_actual` ไม่ว่าง
+และไม่ใช่ 0 (ผลนับใบจริง · ≥2 ผ่านได้เฉพาะเกรด mint) · `is_unique = true` · `--reviewed-at` ของรอบนี้ถูกเขียนเป็น `published_at`
+ด้วย (ไม่อยู่ในอนาคต) — ทำรอบ backup → dry-run → commit ซ้ำอีกหนึ่งรอบ ด้วย **lane `manual`**
+(flag ชุดเดียวกับ §7.2 — ไม่มี `--counts` ของเส้นนี้ เพราะ `count_actual` อยู่ในใบงานเอง):
+
+```bash
+FILE3=/app/scripts/seed/manual-entry-prod-republish.csv
+docker exec -it posternung-production-app \
+  python scripts/seed/poster_ops.py manual apply \
+  --target production --actor "$ACTOR" --reviewed-at "$REVIEWED_AT" \
+  --file "$FILE3" \
+  --audit-log /app/var/ops/audit/manual.jsonl
+# commit: เพิ่ม --commit --plan-hash "$H3" --backup-ref "/app/var/ops/backups/$B3" (backup ใหม่ + plan-hash ใหม่ + TOTP ใหม่)
+```
+
+dry-run ของเส้นที่ 5 พิมพ์รายการ "แถวที่จะหลุดร้านหลังรอบนี้" ให้อยู่แล้ว — ใช้รายการนั้นเป็นรายการ
+uuid ของใบงานเส้นที่ 3 · ลืมขั้นนี้ = ของหายจากหน้าร้านเงียบ ๆ
 
 🔴 **catalog bootstrap (ย้ายแคตตาล็อกจาก SIT เข้า production หนึ่งครั้ง — ADR-0015
 Amendment 4 · INF-48) ไม่ได้อยู่ในโฟลเดอร์นี้** — อยู่ที่ `scripts/ops/catalog_bootstrap.py`

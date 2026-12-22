@@ -50,6 +50,7 @@ from tests.unit.test_correction_entry_run_harness import (  # noqa: F401
     _args,
     _audit_fields,
     _extract_plan_hash,
+    _manual_csv,
     _make_poster,
     _make_production_admin,
     _refresh,
@@ -110,6 +111,46 @@ async def _all_audit_rows(
 
 def _price(poster: Poster, new: str, reason: str = WHY_PRICE) -> dict[str, str]:
     return _row(poster, price=new, price_reason=reason)
+
+
+AUDIT_KEYS = {
+    "phase",
+    "lane",
+    "target",
+    "file_name",
+    "file_sha256",
+    "plan_hash",
+    "rows_planned",
+    "rows_written",
+    "actor_user_id",
+    "reviewed_at",
+    "ran_at",
+    "hostname",
+    "image_tag",
+    "backup_ref",
+}
+PRICE_SPELLINGS = {
+    f"{amount}{tail}"
+    for amount in ("890", "1290", "1490", "1890", "1990")
+    for tail in ("", ".0", ".00")
+}
+
+
+def _assert_audit_lines_carry_no_price(
+    audit_log: Path, *, expected_phases: list[str]
+) -> list[dict]:
+    """audit JSONL ถาวร (A5-D3 · A9-D8) ไม่มีราคา — ตรวจสองชั้นแบบโครงสร้าง:
+    (1) ชุดคีย์ของทุกบรรทัดต้องเป็น `AUDIT_KEYS` (+ `error` เฉพาะบรรทัด `failed`) ⇒ ไม่มีคีย์
+    ใหม่แบบ `price`/`value_before`/`value_after` โผล่มา (2) ไม่มีค่ารายฟิลด์ที่เท่ากับราคาใดเลย
+    — เทียบ "ทั้งค่า" ไม่ใช่ substring จึงไม่ชนกับ sha/uuid/path"""
+    lines = [json.loads(line) for line in audit_log.read_text().splitlines()]
+    assert [line["phase"] for line in lines] == expected_phases
+    for line in lines:
+        allowed = AUDIT_KEYS | ({"error"} if line["phase"] == "failed" else set())
+        assert set(line) == allowed
+        for key, value in line.items():
+            assert str(value) not in PRICE_SPELLINGS, (key, value)
+    return lines
 
 
 async def _buyer(session: AsyncSession) -> User:
@@ -451,7 +492,12 @@ async def test_dry_run_prints_what_the_database_says_not_what_the_sheet_says(
     assert "ราคา 1890.00 → 1290.00  ส่วนต่าง -600.00 บาท (-31.7%)" in out
     assert "เกรดหลังรอบนี้ : fine" in out and "เกรดหลังรอบนี้ : very_good" in out
     assert "status : available" in out
-    assert "999" not in out
+    # ค้น "999" ในผลลัพธ์ทั้งก้อนไม่ได้ — uuid ที่พิมพ์ในรายการหลุดร้านสุ่มเลขมาตรงได้ (M-2)
+    # ดึงเฉพาะบรรทัดราคาแล้วเทียบทั้งชุด
+    import re
+
+    price_lines = re.findall(r"ราคา (\S+) → (\S+)", out)
+    assert sorted(price_lines) == [("1890.00", "1290.00"), ("1890.00", "1490.00")]
     leaving = out.split("แถวที่จะหลุดร้านหลังรอบนี้ 1 แถว")[1]
     assert "GRADE AND PRICE" in leaving
     assert "ONLY PRICE" not in leaving  # ราคาอย่างเดียวไม่หลุดร้าน
@@ -725,10 +771,10 @@ async def test_on_production_a_change_found_under_the_lock_is_audited_as_failed(
     failed = json.loads(audit_log.read_text().splitlines()[-1])
     assert failed["error"] == "PlanChangedUnderLock"
     assert failed["rows_written"] == 0
-    # audit JSONL ไม่มีราคา (A5-D3 · A9-D8) — ทั้งเก่า ใหม่ และของคนอื่น
-    raw = audit_log.read_text()
-    for forbidden in ("1490", "1890", "1990"):
-        assert forbidden not in raw
+    # audit JSONL ไม่มีราคา (A5-D3 · A9-D8) — ตรวจโครงสร้าง (ชุดคีย์ + ค่ารายฟิลด์) ไม่ใช่ค้น
+    # สตริงในไฟล์ดิบ: ไฟล์ดิบมี sha256/uuid/ชื่อ tmp path ที่สุ่มเลขออกมาตรงกับ "1490" ได้เอง
+    # (INF-60 critic M-2 — แดง 2/250 รอบ)
+    _assert_audit_lines_carry_no_price(audit_log, expected_phases=["intent", "failed"])
     assert await _all_audit_rows(db_session, [poster.id]) == []
 
 
@@ -757,3 +803,222 @@ async def test_a_failed_commit_releases_the_transaction_on_every_target(
 
     assert rolled_back == [True]
     assert original_rollback is not None
+
+
+# --------------------------------------------------------------------------
+# INF-60 critic L-1 — ด่าน sold และด่านก่อนเซ็น "รันซ้ำใต้ล็อก" (A9-D6 ข้อ 4)
+# แผนไม่เปลี่ยน (status/รูปไม่อยู่ใน `PlannedWrite`) ⇒ เทียบแผนจับไม่ได้ ต้องเป็นด่านเอง
+# --------------------------------------------------------------------------
+
+
+def _after_the_lock(monkeypatch: pytest.MonkeyPatch, change) -> None:
+    original = mod.poster_repository.get_for_update
+
+    async def lock_then_change(sess, poster_id):
+        locked = await original(sess, poster_id)
+        await change(sess, poster_id)
+        return locked
+
+    monkeypatch.setattr(mod.poster_repository, "get_for_update", lock_then_change)
+
+
+async def test_a_poster_sold_after_the_gate_is_refused_by_the_sold_gate_under_the_lock(
+    db_session: AsyncSession,
+    tmp_path: Path,
+    use_test_session: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    poster = await _shelf_poster(db_session)
+    path = _sheet(tmp_path, [_price(poster, "1490")])
+    poster_id = poster.id
+    await db_session.commit()
+
+    async def become_sold(sess, pid):
+        await sess.execute(
+            update(Poster)
+            .where(Poster.id == pid)
+            .values(status=PosterStatus.sold, sold_at=PAST_SIGNED_AT)
+        )
+
+    _after_the_lock(monkeypatch, become_sold)
+
+    # match ด่าน sold โดยเฉพาะ — ถ้าถอดด่านนี้ใต้ล็อก ด่าน A9-D7 จะปฏิเสธแทนด้วยข้อความอื่น
+    # (status != available) ⇒ เทสต้องแดง ไม่ใช่ผ่านเพราะด่านข้าง ๆ รับช่วง
+    with pytest.raises(PrecheckError, match="A-D11"):
+        await run(_args(path, commit=True), "test", now=REVIEWED_AT)
+
+    assert await _price_of(db_session, poster_id) == Decimal("1890.00")
+    assert await _all_audit_rows(db_session, [poster_id]) == []
+
+
+async def test_a_front_photo_gone_after_the_gate_stops_the_signature_under_the_lock(
+    db_session: AsyncSession,
+    tmp_path: Path,
+    use_test_session: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sqlalchemy import delete
+
+    from app.models.poster import PosterImage
+
+    poster = await _make_poster(db_session, verified_at=None)
+    counts_path = _manual_csv(tmp_path, {poster.id: "1"})
+    path = _sheet(
+        tmp_path,
+        [_row(poster, verified_at="SIGN", verified_at_reason="ตรวจครบทุกมิติแล้ว")],
+    )
+    poster_id = poster.id
+    await db_session.commit()
+
+    async def lose_the_front_photo(sess, pid):
+        await sess.execute(delete(PosterImage).where(PosterImage.poster_id == pid))
+
+    _after_the_lock(monkeypatch, lose_the_front_photo)
+
+    with pytest.raises(PrecheckError, match="เซ็นรับไม่ได้"):
+        await run(_args(path, commit=True, counts=counts_path), "test", now=REVIEWED_AT)
+
+    refreshed = await _refresh(db_session, poster_id)
+    assert refreshed.verified_at is None
+    assert await _all_audit_rows(db_session, [poster_id]) == []
+
+
+# --------------------------------------------------------------------------
+# INF-60 critic L-3 — plan-hash จับราคาที่ขยับหลัง dry-run · audit JSONL เส้นสำเร็จไม่มีราคา
+# --------------------------------------------------------------------------
+
+
+async def test_a_price_that_moves_after_the_dry_run_is_refused_by_the_plan_hash(
+    db_session: AsyncSession,
+    tmp_path: Path,
+    use_test_session: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    await _make_production_admin(db_session)
+    _setup_production_environment(monkeypatch, tmp_path, at=REVIEWED_AT)
+    poster = await _shelf_poster(db_session)
+    path = _sheet(tmp_path, [_price(poster, "1490")])
+    audit_log = tmp_path / "audit" / "correction.jsonl"
+
+    await run(
+        _production_args(path, tmp_path), "test  [--target production]", now=REVIEWED_AT
+    )
+    plan_hash = _extract_plan_hash(capsys.readouterr().out)
+
+    # คนอื่นแก้ราคาหลัง dry-run (ค่าใหม่ 1990 ยังอยู่ในช่วง 5 เท่าของ 1490 → ด่านอื่นไม่ขวาง)
+    await db_session.execute(
+        update(Poster).where(Poster.id == poster.id).values(price=Decimal("1990.00"))
+    )
+    _advance_totp(monkeypatch, at=REVIEWED_AT + timedelta(seconds=30))
+
+    with pytest.raises(PrecheckError, match="plan-hash"):
+        await run(
+            _production_args(
+                path,
+                tmp_path,
+                commit=True,
+                plan_hash=plan_hash,
+                backup_ref=str(tmp_path / "backups" / "prod.dump"),
+            ),
+            "test  [--target production]",
+            now=REVIEWED_AT,
+        )
+
+    assert await _price_of(db_session, poster.id) == Decimal("1990.00")  # ไม่ถูกเรา
+    assert not audit_log.exists()  # ถูกปฏิเสธก่อน intent
+    assert await _all_audit_rows(db_session, [poster.id]) == []
+
+
+async def test_a_successful_production_commit_leaves_intent_and_committed_without_a_price(
+    db_session: AsyncSession,
+    tmp_path: Path,
+    use_test_session: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    await _make_production_admin(db_session)
+    _setup_production_environment(monkeypatch, tmp_path, at=REVIEWED_AT)
+    poster = await _shelf_poster(db_session)
+    path = _sheet(tmp_path, [_price(poster, "1490")])
+    audit_log = tmp_path / "audit" / "correction.jsonl"
+
+    await run(
+        _production_args(path, tmp_path), "test  [--target production]", now=REVIEWED_AT
+    )
+    plan_hash = _extract_plan_hash(capsys.readouterr().out)
+    _advance_totp(monkeypatch, at=REVIEWED_AT + timedelta(seconds=30))
+
+    rc = await run(
+        _production_args(
+            path,
+            tmp_path,
+            commit=True,
+            plan_hash=plan_hash,
+            backup_ref=str(tmp_path / "backups" / "prod.dump"),
+        ),
+        "test  [--target production]",
+        now=REVIEWED_AT,
+    )
+
+    assert rc == 0
+    assert await _price_of(db_session, poster.id) == Decimal("1490.00")
+    lines = _assert_audit_lines_carry_no_price(
+        audit_log, expected_phases=["intent", "committed"]
+    )
+    assert lines[-1]["rows_written"] == 1
+    assert lines[-1]["plan_hash"] == plan_hash
+    # ประวัติราคาอยู่ที่ตาราง ไม่ใช่ไฟล์ (A9-D8)
+    history = await _all_audit_rows(db_session, [poster.id])
+    assert [(r.field, r.value_before, r.value_after) for r in history] == [
+        ("price", "1890.00", "1490.00")
+    ]
+
+
+# --------------------------------------------------------------------------
+# INF-60 critic M-1 — `--field price` บนใบงานที่มีเกรดด้วย
+# --------------------------------------------------------------------------
+
+
+async def test_field_price_on_a_sheet_that_also_has_a_grade_reports_and_writes_only_the_price(
+    db_session: AsyncSession,
+    tmp_path: Path,
+    use_test_session: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    poster = await _shelf_poster(db_session)  # เกรดใน DB = very_good
+    path = _sheet(
+        tmp_path,
+        [
+            _row(
+                poster,
+                price="1490",
+                price_reason=WHY_PRICE,
+                condition_grade="fine",
+                condition_grade_reason=WHY_GRADE,
+            )
+        ],
+    )
+    poster_id = poster.id
+    await db_session.commit()
+
+    assert (
+        await run(_args(path, commit=False, field=["price"]), "test", now=REVIEWED_AT)
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "เกรดหลังรอบนี้ : very_good" in out
+    assert "เกรดหลังรอบนี้ : fine" not in out
+    assert "แถวที่จะหลุดร้านหลังรอบนี้" not in out  # ไม่มีเกรดเขียน ⇒ ไม่ cascade
+    assert "ถูก --field ตัดออก 1 ช่อง" in out
+    assert "condition_grade" in out.split("ถูก --field ตัดออก")[1].split("แยกทีละ")[0]
+
+    assert (
+        await run(_args(path, commit=True, field=["price"]), "test", now=REVIEWED_AT)
+        == 0
+    )
+    refreshed = await _refresh(db_session, poster_id)
+    assert refreshed.price == Decimal("1490.00")
+    assert refreshed.condition_grade is PosterCondition.very_good
+    assert refreshed.published_at == PAST_SIGNED_AT
+    assert await _audit_fields(db_session, poster_id) == ["price"]

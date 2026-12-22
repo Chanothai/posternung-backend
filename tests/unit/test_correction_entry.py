@@ -2147,9 +2147,11 @@ def test_dry_run_parses_reviewed_at_through_mains_own_argv_path(
         captured["plan_writes_signed_at"] = signed_at
         return real_plan_writes(rows, current, fields, signed_at=signed_at)
 
-    def spy_assert_signable(rows, current, counts, *, signed_at):
+    def spy_assert_signable(rows, current, counts, *, signed_at, fields=None):
         captured["assert_signable_signed_at"] = signed_at
-        return real_assert_signable(rows, current, counts, signed_at=signed_at)
+        return real_assert_signable(
+            rows, current, counts, signed_at=signed_at, fields=fields
+        )
 
     monkeypatch.setattr(mod, "plan_writes", spy_plan_writes)
     monkeypatch.setattr(mod, "assert_signable", spy_assert_signable)

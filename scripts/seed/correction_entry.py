@@ -1323,6 +1323,7 @@ def assert_signable(
     counts: dict[uuid.UUID, int | None] | None,
     *,
     signed_at: datetime,
+    fields: tuple[str, ...] | None = None,
 ) -> None:
     """ADR-0027 **D3** — เขียน `verified_at` ไม่ได้ถ้าเครื่องตรวจส่วนที่ตรวจได้เอง
     แล้วไม่ผ่าน — ปฏิเสธทั้งไฟล์ (ลายเซ็นที่กดได้ลอย ๆ คือตรายาง)
@@ -1347,10 +1348,14 @@ def assert_signable(
         state = current.get(row.poster_uuid)
         if state is None:
             continue  # SKIP_NOT_FOUND จะจัดการเอง — ด่านนี้ไม่เกี่ยวกับใบที่ไม่มีจริง
-        grade_after = row.values.get(
+        # 🔴 INF-60 critic M-1 (ชนิดเดียวกัน) — เกรด/จำนวน "หลังรอบนี้" นับเฉพาะฟิลด์ที่
+        # `--field` เปิดจริง · ไม่งั้น `--field verified_at` กับใบงานที่มีเกรดไว้ จะผ่านด่านด้วย
+        # เกรดที่ไม่ถูกเขียน (fail-open) · `fields=None` = ทุกฟิลด์ (เรียกแบบเดิม)
+        written = {n: v for n, v in row.values.items() if fields is None or n in fields}
+        grade_after = written.get(
             "condition_grade", state.values.get("condition_grade")
         )
-        is_unique_after = row.values.get("is_unique", state.values.get("is_unique"))
+        is_unique_after = written.get("is_unique", state.values.get("is_unique"))
         count_actual = counts.get(row.poster_uuid) if counts else None
         readiness = PublishReadiness(
             condition_grade=grade_after,
@@ -1577,6 +1582,20 @@ def assert_schema_ready(missing_columns: list[str], has_reason_column: bool) -> 
 # --------------------------------------------------------------------------
 
 
+def fields_filled_but_closed_by_flag(
+    plans: list[PlannedWrite], fields: tuple[str, ...]
+) -> list[tuple[int, str]]:
+    """(บรรทัด, ฟิลด์) ที่ใบงานกรอกค่าไว้ แต่ `--field` ไม่ได้เปิดฟิลด์นั้นในรอบนี้ — ให้
+    ผู้รันเห็นว่าช่องไหนถูกข้ามเพราะแฟล็ก (INF-60 critic M-1 · ไม่เปลี่ยนเป็นการปฏิเสธ)
+    """
+    return [
+        (plan.row.lineno, name)
+        for plan in plans
+        for name in WRITABLE_FIELDS
+        if name in plan.row.values and name not in fields
+    ]
+
+
 def _on_the_shelf(state: PosterState) -> bool:
     """ลูกค้าเห็นแถวนี้บนร้านอยู่ไหม — เรียก `poster_service.is_published()` ตัวเดียว
     (อ่านแค่ `published_at` กับ `status`) ไม่เขียนเงื่อนไขซ้ำ"""
@@ -1606,7 +1625,10 @@ def _report_price_changes(
         for plan in priced:
             state = states[plan.row.poster_uuid]
             before, after = plan.overwrites["price"]
-            grade_after = plan.row.values.get(
+            # 🔴 INF-60 critic M-1 — เกรด "หลังรอบนี้" = ค่าที่ *แผน* จะเขียนจริง
+            # (`field_writes`) ไม่ใช่ค่าในใบงาน: `--field price` บนแถวที่ใบงานมีเกรดด้วย
+            # ไม่เขียนเกรด การอ่าน `row.values` จะพิมพ์เกรดที่ไม่มีวันเกิดขึ้น
+            grade_after = plan.field_writes.get(
                 "condition_grade", state.values.get("condition_grade")
             )
             diff = Decimal(after) - Decimal(before)
@@ -1686,6 +1708,14 @@ def _report(
     print(f"ปลายทาง : {target_label}")
     print(f"แถวในใบงาน : {len(plans)}")
     print(f"ฟิลด์ที่เปิดในรอบนี้ : {' · '.join(fields)}  [--field]")
+    skipped = fields_filled_but_closed_by_flag(plans, fields)
+    if skipped:
+        print(
+            f"⚠️ มีช่องที่กรอกไว้แต่ถูก --field ตัดออก {len(skipped)} ช่อง — "
+            "รอบนี้ไม่เขียนช่องเหล่านี้ (ไม่ใช่ข้อผิดพลาด):"
+        )
+        for lineno, name in skipped:
+            print(f"    บรรทัด {lineno:>4}  {name}")
     print()
     print("แยกทีละคอลัมน์ (ทับค่าเดิมทั้งหมด — เส้นนี้ไม่เติมช่องว่าง):")
     print(f"  {'คอลัมน์':<24} {'จะทับ':>8}")
@@ -1968,7 +1998,7 @@ async def _lock_rows_and_recheck(
             + "\n  ".join(changed)
         )
     assert_no_row_targets_a_sold_poster(rows, fresh_state)
-    assert_signable(rows, fresh_state, counts, signed_at=signed_at)
+    assert_signable(rows, fresh_state, counts, signed_at=signed_at, fields=fields)
     assert_price_changes_within_bounds(rows, fresh_state)
     await assert_price_rows_are_unheld(session, fresh_plans, fresh_state)
     return locked
@@ -2020,7 +2050,9 @@ async def run(args: argparse.Namespace, target_label: str, *, now: datetime) -> 
             # INF-50 AC-4 — provenance: ทุกแถวที่กรอก count_actual ต้องมี poster_uuid
             # อยู่ใน posters.id ของ target นี้ ก่อนแตะด่านก่อนเซ็นต่อไป
             await assert_counts_belong_to_target(session, counts)
-        assert_signable(rows, current, counts, signed_at=args.reviewed_at)
+        assert_signable(
+            rows, current, counts, signed_at=args.reviewed_at, fields=fields
+        )
         # ADR-0015 A9-D4 — ด่านที่ต้องรู้ราคาเดิม (ทั้ง dry-run และ --commit)
         assert_price_changes_within_bounds(rows, current)
 
