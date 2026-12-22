@@ -166,3 +166,100 @@ def test_enroll_refuses_to_overwrite_an_existing_secret(tmp_path: Path) -> None:
     _totp.enroll(path)
     with pytest.raises(PrecheckError, match="มีอยู่แล้ว"):
         _totp.enroll(path)
+
+
+# --------------------------------------------------------------------------
+# BL-174 — รหัสที่ไม่ใช่ตัวเลข ASCII 6 หลัก = PrecheckError ที่บอกวิธีแก้ ไม่ใช่ TypeError
+# (INF-60 AC-10) · ยัง fail-closed · ไม่ normalize · ไม่แตะไฟล์ replay เลย
+# --------------------------------------------------------------------------
+
+_AT = datetime.fromtimestamp(1111111109, tz=timezone.utc)
+_KEYBOARD_HINT = "ตรวจว่าแป้นเป็นภาษาอังกฤษ"
+
+# ทุกรูปที่ไม่ใช่ `[0-9]{6}` ASCII — ที่ต้องเป็น PrecheckError ไม่ใช่ TypeError/ผ่านเงียบ
+_MALFORMED_CODES = [
+    pytest.param("๐๘๑๘๐๔", id="thai-digits"),  # เลขไทย: isdigit() เป็นจริง
+    pytest.param("\uff10\uff18\uff11\uff18\uff10\uff14", id="fullwidth-digits"),
+    pytest.param("กขคงจฉ", id="thai-letters"),
+    pytest.param("abcdef", id="ascii-letters"),
+    pytest.param("08180", id="five-digits"),
+    pytest.param("0818044", id="seven-digits"),
+    pytest.param("081 804", id="space-in-the-middle"),
+    pytest.param("08-804", id="hyphen"),
+    pytest.param("081804\n", id="trailing-newline"),
+    pytest.param("+81804", id="plus-sign"),
+    pytest.param("", id="empty"),
+]
+
+
+@pytest.mark.parametrize("code", _MALFORMED_CODES)
+def test_a_malformed_code_is_a_precheck_error_with_the_keyboard_hint_not_a_type_error(
+    code: str, tmp_path: Path
+) -> None:
+    with pytest.raises(PrecheckError, match=_KEYBOARD_HINT):
+        _totp.verify(
+            _RFC_SECRET_B32, code, at=_AT, replay_file=tmp_path / "replay.json"
+        )
+
+
+@pytest.mark.parametrize("code", _MALFORMED_CODES)
+def test_a_malformed_code_never_creates_the_replay_file(
+    code: str, tmp_path: Path
+) -> None:
+    replay_file = tmp_path / "replay.json"
+    with pytest.raises(PrecheckError):
+        _totp.verify(_RFC_SECRET_B32, code, at=_AT, replay_file=replay_file)
+    assert not replay_file.exists()
+
+
+@pytest.mark.parametrize("code", _MALFORMED_CODES)
+def test_a_malformed_code_leaves_an_existing_replay_file_byte_for_byte(
+    code: str, tmp_path: Path
+) -> None:
+    replay_file = tmp_path / "replay.json"
+    before = json.dumps({"step": 12345}).encode()
+    replay_file.write_bytes(before)
+    with pytest.raises(PrecheckError):
+        _totp.verify(_RFC_SECRET_B32, code, at=_AT, replay_file=replay_file)
+    assert replay_file.read_bytes() == before
+
+
+def test_a_malformed_code_is_rejected_before_the_replay_file_is_even_read(
+    tmp_path: Path,
+) -> None:
+    """ไฟล์ replay พัง (อ่านไม่ออก) + รหัสผิดรูป ⇒ ต้องได้ข้อความของรหัส ไม่ใช่ของไฟล์ —
+    พิสูจน์ว่าการตรวจรูปแบบมาก่อนการอ่านไฟล์ (ไม่แตะ replay เลยแม้แต่ read)"""
+    replay_file = tmp_path / "replay.json"
+    replay_file.write_text("{not json", encoding="utf-8")
+    with pytest.raises(PrecheckError, match=_KEYBOARD_HINT):
+        _totp.verify(_RFC_SECRET_B32, "๐๘๑๘๐๔", at=_AT, replay_file=replay_file)
+
+
+def test_thai_digits_of_a_correct_code_are_not_normalised_into_acceptance(
+    tmp_path: Path,
+) -> None:
+    """🔴 fail-closed ไม่ใช่ "ช่วยแปลง" — เลขไทยของรหัสที่ **ถูกต้อง** ก็ต้องถูกปฏิเสธ
+    (positive control: รหัสเดียวกันแบบ ASCII ผ่าน ที่ `at` และไฟล์ replay เดียวกัน)"""
+    thai = str.maketrans("0123456789", "๐๑๒๓๔๕๖๗๘๙")
+    correct = _totp.totp(_RFC_SECRET_B32, at=_AT)
+    replay_file = tmp_path / "replay.json"
+
+    with pytest.raises(PrecheckError, match=_KEYBOARD_HINT):
+        _totp.verify(
+            _RFC_SECRET_B32, correct.translate(thai), at=_AT, replay_file=replay_file
+        )
+    assert not replay_file.exists()  # ไม่เผา step ของรหัสที่ถูก
+
+    _totp.verify(_RFC_SECRET_B32, correct, at=_AT, replay_file=replay_file)
+    assert json.loads(replay_file.read_text())["step"] == _AT.timestamp() // 30
+
+
+def test_a_wellformed_but_wrong_code_still_gets_the_old_message_not_the_keyboard_hint(
+    tmp_path: Path,
+) -> None:
+    """ขอบเขตของการแก้: รหัส 6 หลัก ASCII ที่ผิดค่า ยังเป็น "ไม่ถูกต้อง/หมดอายุ" เหมือนเดิม"""
+    with pytest.raises(PrecheckError, match="ไม่ถูกต้อง") as exc:
+        _totp.verify(
+            _RFC_SECRET_B32, "000000", at=_AT, replay_file=tmp_path / "replay.json"
+        )
+    assert _KEYBOARD_HINT not in str(exc.value)
