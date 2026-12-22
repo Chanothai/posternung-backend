@@ -79,6 +79,7 @@ REVIEWED_AT_UTC_SAME_INSTANT = REVIEWED_AT.astimezone(UTC)
 
 WHY_GRADE = "ดูใบจริงซ้ำ พบรอยพับที่มุมล่างขวาซึ่งไม่ได้บันทึกไว้รอบแรก"
 WHY_UNIQUE = "นับใบจริงในกล่องแล้วมีใบเดียว"
+WHY_PRICE = "ปรับราคาตามเกรดจริงของชิ้นนี้ (ลดขั้นละ 200 จากฐาน mint)"
 WHY_SIGN = "ตรวจครบทุกมิติแล้ว ของตรงกับที่บันทึกไว้ทุกอย่าง"
 WHY_WITHDRAW = "พบว่าข้อมูลผิดหลังตรวจซ้ำ ดึงออกจากร้านก่อนแก้"
 
@@ -100,6 +101,9 @@ def _raw(**over: str) -> dict[str, str]:
         "verified_at_reason": "",
         "published_at": "",
         "published_at_reason": "",
+        "current_price": "1890",
+        "price": "",
+        "price_reason": "",
     }
     row.update(over)
     return row
@@ -155,6 +159,7 @@ def test_field_modes_covers_exactly_the_writable_fields() -> None:
     assert set(mod.FIELD_MODES) == set(WRITABLE_FIELDS)
     assert mod.FIELD_MODES["condition_grade"] is FieldMode.VALUE
     assert mod.FIELD_MODES["is_unique"] is FieldMode.VALUE
+    assert mod.FIELD_MODES["price"] is FieldMode.VALUE
     assert mod.FIELD_MODES["verified_at"] is FieldMode.COMMAND
     assert mod.FIELD_MODES["published_at"] is FieldMode.COMMAND
 
@@ -280,17 +285,18 @@ def test_the_only_poster_columns_this_module_names_are_the_ones_it_may_touch() -
     assert named == {*WRITABLE_FIELDS, "title", "id", "status"}
 
 
-def test_writable_set_is_exactly_the_four_columns_of_adr_0027() -> None:
-    """🔴 ADR-0027 D7 คือการแก้ ADR-0010 A-D2 ข้อ 6 — การเพิ่มฟิลด์ต้องผ่าน ADR ก่อน
-    ไม่ใช่แก้ค่าคงที่เงียบ ๆ แล้วเทสเดิมยังเขียว"""
+def test_writable_set_is_exactly_the_five_columns_of_adr_0015_a9() -> None:
+    """🔴 ADR-0027 D7 → ADR-0015 A9-D1 คือการแก้ ADR-0010 A-D2 ข้อ 6 — การเพิ่มฟิลด์ต้อง
+    ผ่าน ADR ก่อน ไม่ใช่แก้ค่าคงที่เงียบ ๆ แล้วเทสเดิมยังเขียว (ล็อกห้าชื่อ ไม่ลบ)"""
     assert WRITABLE_FIELDS == (
         "condition_grade",
         "is_unique",
+        "price",
         "verified_at",
         "published_at",
     )
-    assert len(WRITABLE_FIELDS) == 4
-    for forbidden in ("status", "price", "needs_review", "title"):
+    assert len(WRITABLE_FIELDS) == 5
+    for forbidden in ("status", "needs_review", "title"):
         assert forbidden not in WRITABLE_FIELDS
 
 
@@ -299,7 +305,7 @@ def test_every_writable_field_has_a_spec_and_vice_versa() -> None:
 
 
 def test_the_cli_refuses_a_field_outside_the_allowlist(monkeypatch) -> None:
-    monkeypatch.setattr(sys, "argv", ["correction_entry.py", "--field", "price"])
+    monkeypatch.setattr(sys, "argv", ["correction_entry.py", "--field", "status"])
     with pytest.raises(SystemExit) as exc:
         mod.main()
     assert exc.value.code == 2
@@ -356,12 +362,15 @@ def test_the_sheet_has_a_reason_column_per_writable_field() -> None:
         "image_url",
         "current_condition_grade",
         "current_is_unique",
+        "current_price",
         "current_verified_at",
         "current_published_at",
         "condition_grade",
         "condition_grade_reason",
         "is_unique",
         "is_unique_reason",
+        "price",
+        "price_reason",
         "verified_at",
         "verified_at_reason",
         "published_at",
@@ -370,6 +379,7 @@ def test_the_sheet_has_a_reason_column_per_writable_field() -> None:
     assert REASON_COLUMNS == (
         "condition_grade_reason",
         "is_unique_reason",
+        "price_reason",
         "verified_at_reason",
         "published_at_reason",
     )
@@ -377,6 +387,7 @@ def test_the_sheet_has_a_reason_column_per_writable_field() -> None:
     assert CURRENT_COLUMNS == (
         "current_condition_grade",
         "current_is_unique",
+        "current_price",
         "current_verified_at",
         "current_published_at",
     )
@@ -480,7 +491,7 @@ def test_withdraw_without_a_reason_rejects_the_whole_file() -> None:
         parse_rows([_raw(published_at="WITHDRAW")])
 
 
-def test_the_very_same_file_with_the_reason_filled_in_produces_four_field_rows() -> (
+def test_the_very_same_file_with_the_reason_filled_in_produces_five_field_rows() -> (
     None
 ):
     rows = parse_rows(
@@ -490,6 +501,8 @@ def test_the_very_same_file_with_the_reason_filled_in_produces_four_field_rows()
                 condition_grade_reason=WHY_GRADE,
                 is_unique="Y",
                 is_unique_reason=WHY_UNIQUE,
+                price="1290",
+                price_reason=WHY_PRICE,
                 verified_at="SIGN",
                 verified_at_reason=WHY_SIGN,
                 published_at="WITHDRAW",
@@ -1568,6 +1581,24 @@ class _FakeSession:
     async def commit(self) -> None:
         self.committed = True
 
+    async def rollback(self) -> None:
+        self.rolled_back = True
+
+    async def execute(self, _stmt: object) -> object:
+        """ผู้เรียกจริง: `reservation_repository.get_active_reservation()` และ
+        `order_repository.get_live_for_poster()` (A9-D7) — ชุดเทสเดิมไม่มีใครถือของ
+        จึงไม่มีแถวให้เจอ · เทสที่ต้องการแถวถูกถือ ใช้ `tests/unit/test_correction_entry_price_lane.py`
+        ซึ่งยิง DB จริง"""
+
+        class _Empty:
+            def scalars(self) -> _Empty:
+                return self
+
+            def first(self) -> None:
+                return None
+
+        return _Empty()
+
 
 def _write_sheet(tmp_path, rows: list[dict[str, str]]) -> Path:
     path = tmp_path / "correction-entry.csv"
@@ -1624,7 +1655,15 @@ def _install_fakes(
             return {pid for pid in candidate_ids if pid in existing_ids}
         return set(candidate_ids)
 
+    async def fake_get_for_update(_session, poster_id):
+        # ADR-0015 A9-D6 — เส้นเขียนล็อกแถวผ่าน `poster_repository.get_for_update()`
+        # แล้วเขียนผ่าน object ที่ได้กลับมา (ไม่ใช่ `session.get`) · ที่นี่คืน spy
+        # ตัวเดียวกับที่เทสตรวจ `writes` · การล็อกจริงพิสูจน์ใน
+        # `test_correction_entry_price_lane.py` (DB จริง)
+        return posters.get(poster_id)
+
     monkeypatch.setattr(db_mod, "async_session_maker", lambda: session)
+    monkeypatch.setattr(mod.poster_repository, "get_for_update", fake_get_for_update)
     monkeypatch.setattr(mod, "_load_state", fake_load_state)
     monkeypatch.setattr(mod, "load_count_actual_by_poster", fake_load_counts)
     monkeypatch.setattr(mod, "_load_existing_ids", fake_load_existing_ids)
@@ -2108,9 +2147,11 @@ def test_dry_run_parses_reviewed_at_through_mains_own_argv_path(
         captured["plan_writes_signed_at"] = signed_at
         return real_plan_writes(rows, current, fields, signed_at=signed_at)
 
-    def spy_assert_signable(rows, current, counts, *, signed_at):
+    def spy_assert_signable(rows, current, counts, *, signed_at, fields=None):
         captured["assert_signable_signed_at"] = signed_at
-        return real_assert_signable(rows, current, counts, signed_at=signed_at)
+        return real_assert_signable(
+            rows, current, counts, signed_at=signed_at, fields=fields
+        )
 
     monkeypatch.setattr(mod, "plan_writes", spy_plan_writes)
     monkeypatch.setattr(mod, "assert_signable", spy_assert_signable)

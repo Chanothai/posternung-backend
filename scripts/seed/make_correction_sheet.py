@@ -13,8 +13,8 @@
 เท่านั้น (mount `scripts/` เป็น `:ro` — `--out` ต้องชี้ `/tmp` แล้ว `docker cp`
 ออกมา ดู `scripts/seed/README.md` §`make_correction_sheet.py --target sit`)
 
-🔴 **สคริปต์นี้ไม่ใช่ตัวตัดสิน และห้ามทำให้เป็น** — แปดช่องที่คนกรอก (ค่า+เหตุผล ของ
-`condition_grade` · `is_unique` · `verified_at` · `published_at`) ถูกเขียนเป็นค่าว่าง
+🔴 **สคริปต์นี้ไม่ใช่ตัวตัดสิน และห้ามทำให้เป็น** — สิบช่องที่คนกรอก (ค่า+เหตุผล ของ
+`condition_grade` · `is_unique` · `price` · `verified_at` · `published_at`) ถูกเขียนเป็นค่าว่าง
 **เสมอ ไม่มี flag ไหนเติมค่าให้ได้** · เครื่องที่เสนอเกรดใหม่ให้คนเซ็นคือเครื่องที่
 ตัดสินสภาพสินค้าแทนคน ซึ่ง **ADR-0009 D6** และ **ADR-0014 D7** ห้ามไว้ตลอดกาล
 (หลักและรูปแบบเดียวกับ `approved`/`corrected_text` ของ `make_review_sheet.py`
@@ -26,10 +26,11 @@
 ## คอลัมน์
 
     poster_uuid · title · image_url ·
-    current_condition_grade · current_is_unique ·
+    current_condition_grade · current_is_unique · current_price ·
     current_verified_at · current_published_at         ← เครื่องเติม
     condition_grade · condition_grade_reason ·
     is_unique · is_unique_reason ·
+    price · price_reason ·
     verified_at · verified_at_reason ·
     published_at · published_at_reason                 ← คนกรอก
 
@@ -112,7 +113,7 @@ def build_sheet_rows(
 
     `posters` = dict ต่อใบ มีคีย์ `id` · `title` + คอลัมน์ของ `WRITABLE_FIELDS`
 
-    แปดช่องที่คนกรอก (ค่า+เหตุผล ของ 4 ฟิลด์) เป็นค่าว่างเสมอ ดู docstring ของโมดูล
+    สิบช่องที่คนกรอก (ค่า+เหตุผล ของ 5 ฟิลด์) เป็นค่าว่างเสมอ ดู docstring ของโมดูล
     """
     rows: list[dict[str, str]] = []
     for poster in posters:
@@ -133,6 +134,9 @@ def build_sheet_rows(
                 "current_is_unique": render_current_value(
                     "is_unique", poster.get("is_unique")
                 ),
+                # ADR-0015 A9-D1 — จำนวนเต็มบาท (ไม่ใช่ `890.00`) เพราะช่องนี้ถูกก๊อปข้าม
+                # ช่องได้และ `parse_price()` ปฏิเสธทศนิยม
+                "current_price": render_current_value("price", poster.get("price")),
                 # G7 (ADR-0027) — ห้ามพิมพ์วันที่จริง ผ่าน render_current_value() ตัวเดียว
                 # เหมือนสองช่องบน — คืน KEEP หรือว่างเปล่าเท่านั้น
                 "current_verified_at": render_current_value(
@@ -145,6 +149,8 @@ def build_sheet_rows(
                 "condition_grade_reason": "",
                 "is_unique": "",
                 "is_unique_reason": "",
+                "price": "",
+                "price_reason": "",
                 "verified_at": "",
                 "verified_at_reason": "",
                 "published_at": "",
@@ -344,6 +350,11 @@ def main() -> int:
     print(
         "  แก้จำนวน  → is_unique = Y + is_unique_reason "
         "(N เขียนไม่ได้เลย ADR-0019 D5/D6 — ของหลายชิ้นต้องแตกแถว = INF-22)"
+    )
+    print(
+        "  แก้ราคา   → price = จำนวนเต็มบาท + price_reason "
+        "(ไม่ล้างลายเซ็น · ต้องอยู่ในช่วง 1/5–5 เท่าของราคาเดิม · ใบที่ถูกจอง/มีออร์เดอร์"
+        "ค้างถูกปฏิเสธ — ADR-0015 A9)"
     )
     print(
         "  เซ็นรับ   → verified_at = SIGN + verified_at_reason "

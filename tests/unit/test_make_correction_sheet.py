@@ -13,6 +13,7 @@ import csv
 import inspect
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,7 @@ def _db_row(**over: object) -> dict:
         "title": "Some Poster",
         "condition_grade": PosterCondition.near_mint,
         "is_unique": True,
+        "price": Decimal("1890.00"),
         "verified_at": None,
         "published_at": None,
     }
@@ -184,6 +186,8 @@ def _as_a_spreadsheet_would_save_it(text: str) -> str:
 CURRENT_VALUE_CANDIDATES: dict[str, list[object]] = {
     "condition_grade": list(PosterCondition),
     "is_unique": [True, False],
+    # ราคาที่ DB เก็บเป็น Numeric(12,2) — ใบงานต้องพิมพ์จำนวนเต็มบาทที่พาร์เซอร์อ่านกลับได้
+    "price": [Decimal("1890.00"), Decimal("890"), Decimal("1")],
 }
 # ค่าที่ DB มีได้จริงของฟิลด์ COMMAND — ใช้แค่ยืนยันว่า current_* readable ไม่ใช่
 # เทียบค่าเท่าเดิม (ดู docstring ข้างบน) · 🔴 ไม่รวม `None` — ช่องว่างไม่ใช่คำสั่งที่
