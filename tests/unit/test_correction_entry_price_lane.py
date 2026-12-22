@@ -1022,3 +1022,118 @@ async def test_field_price_on_a_sheet_that_also_has_a_grade_reports_and_writes_o
     assert refreshed.condition_grade is PosterCondition.very_good
     assert refreshed.published_at == PAST_SIGNED_AT
     assert await _audit_fields(db_session, poster_id) == ["price"]
+
+
+# --------------------------------------------------------------------------
+# INF-60 critic รอบ 2 N-1 — `--field verified_at` กับใบงานที่กรอกค่าที่แฟล็กปิดไว้
+# ค่าที่ไม่ถูกเขียนต้องไม่ทำให้ด่านก่อนเซ็นผ่าน (ทั้ง dry-run และ commit)
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("commit", [False, True], ids=["dry_run", "commit"])
+async def test_sign_is_refused_when_only_a_closed_grade_in_the_sheet_would_satisfy_the_gate(
+    commit: bool,
+    db_session: AsyncSession,
+    tmp_path: Path,
+    use_test_session: None,
+) -> None:
+    poster = await _make_poster(db_session, condition_grade=None, verified_at=None)
+    counts = _manual_csv(tmp_path, {poster.id: "1"})
+    path = _sheet(
+        tmp_path,
+        [
+            _row(
+                poster,
+                condition_grade="fine",
+                condition_grade_reason=WHY_GRADE,
+                verified_at="SIGN",
+                verified_at_reason="ตรวจครบทุกมิติแล้ว",
+            )
+        ],
+    )
+    poster_id = poster.id
+    await db_session.commit()
+
+    with pytest.raises(PrecheckError, match="เซ็นรับไม่ได้"):
+        await run(
+            _args(path, commit=commit, field=["verified_at"], counts=counts),
+            "test",
+            now=REVIEWED_AT,
+        )
+
+    refreshed = await _refresh(db_session, poster_id)
+    assert refreshed.verified_at is None
+    assert refreshed.condition_grade is None  # เกรดในใบงานไม่ถูกเขียนด้วย
+    assert await _all_audit_rows(db_session, [poster_id]) == []
+
+
+@pytest.mark.parametrize("commit", [False, True], ids=["dry_run", "commit"])
+async def test_sign_is_refused_when_only_a_closed_is_unique_in_the_sheet_would_satisfy_the_gate(
+    commit: bool,
+    db_session: AsyncSession,
+    tmp_path: Path,
+    use_test_session: None,
+) -> None:
+    poster = await _make_poster(db_session, is_unique=False, verified_at=None)
+    counts = _manual_csv(tmp_path, {poster.id: "1"})
+    path = _sheet(
+        tmp_path,
+        [
+            _row(
+                poster,
+                is_unique="Y",
+                is_unique_reason="นับแล้วมีใบเดียว",
+                verified_at="SIGN",
+                verified_at_reason="ตรวจครบทุกมิติแล้ว",
+            )
+        ],
+    )
+    poster_id = poster.id
+    await db_session.commit()
+
+    with pytest.raises(PrecheckError, match="เซ็นรับไม่ได้"):
+        await run(
+            _args(path, commit=commit, field=["verified_at"], counts=counts),
+            "test",
+            now=REVIEWED_AT,
+        )
+
+    refreshed = await _refresh(db_session, poster_id)
+    assert refreshed.verified_at is None
+    assert refreshed.is_unique is False
+    assert await _all_audit_rows(db_session, [poster_id]) == []
+
+
+async def test_the_same_sheet_signs_when_the_flag_opens_the_fields_it_fills(
+    db_session: AsyncSession,
+    tmp_path: Path,
+    use_test_session: None,
+) -> None:
+    """positive control — เปิดฟิลด์ที่กรอกด้วย ใบเดียวกันเซ็นได้จริง (เทสข้างบนจึงแดงเพราะ
+    แฟล็กปิด ไม่ใช่เพราะข้อมูลชุดนี้เซ็นไม่ได้อยู่แล้ว) · ใช้ `is_unique` เพราะเส้นนี้เติมเกรด
+    ที่ยังเป็น NULL ไม่ได้ (SKIP_NO_TARGET — เส้นที่ 3 เป็นเจ้าของ)"""
+    poster = await _make_poster(db_session, is_unique=False, verified_at=None)
+    counts = _manual_csv(tmp_path, {poster.id: "1"})
+    path = _sheet(
+        tmp_path,
+        [
+            _row(
+                poster,
+                is_unique="Y",
+                is_unique_reason="นับแล้วมีใบเดียว",
+                verified_at="SIGN",
+                verified_at_reason="ตรวจครบทุกมิติแล้ว",
+            )
+        ],
+    )
+    assert (
+        await run(
+            _args(path, commit=True, field=["is_unique", "verified_at"], counts=counts),
+            "test",
+            now=REVIEWED_AT,
+        )
+        == 0
+    )
+    refreshed = await _refresh(db_session, poster.id)
+    assert refreshed.is_unique is True
+    assert refreshed.verified_at == REVIEWED_AT

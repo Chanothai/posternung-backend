@@ -1206,10 +1206,36 @@ docker exec -it posternung-production-app \
   --file "$FILE" \
   --audit-log /app/var/ops/audit/correction.jsonl \
   --commit --plan-hash "$H1" --backup-ref "/app/var/ops/backups/$B1"
-# ไม่ใส่ --counts ถ้าไม่มีแถวสั่ง SIGN · มีแถว SIGN ต้องใส่ --counts เหมือน §7.3 ทั้ง dry-run และ commit
+# (รูปแบบนี้ไม่มีแถว SIGN จึงไม่ใส่ --counts — ถ้ามีแถว SIGN ดู "รูปที่มีแถว SIGN" ข้างล่าง)
 
 # 4. ตรวจ audit บน host — ไม่มีราคาอยู่ในนี้โดยตั้งใจ (A9-D8) ประวัติราคาอยู่ที่ poster_attribute_reviews
 tail -2 /opt/posternung-ops/audit/correction.jsonl
+```
+
+**รูปที่มีแถว SIGN (ใช้เมื่อใบงานเส้นที่ 5 มีแถวที่สั่ง `SIGN` — เช่น แก้เกรดแล้วเซ็นรับใหม่ในรอบเดียว)**
+ต้องใส่ `--counts` ทั้ง dry-run และ commit และต้องเป็นไฟล์เดียวกันเป๊ะทั้งสองรอบ (ผูกอยู่ใน plan-hash —
+ดู §7.3) · ไฟล์ `--counts` คือใบงานเส้นที่ 3 (`manual`) ที่มีคอลัมน์ `count_actual` ของใบนั้น —
+**ใบงานเส้นที่ 3 ของขั้น 5 ข้างล่างใช้เป็น `--counts` ได้เลย** (พิสูจน์โดย critic รอบ 2) · ไม่มีแถว SIGN
+= ห้ามใส่ `--counts` (ใส่เกินถูกปฏิเสธ):
+
+```bash
+# ตัวแปรชุดเดียวกับข้างบน (ACTOR REVIEWED_AT FILE B1 H1) + ไฟล์ counts
+COUNTS=/app/scripts/seed/manual-entry-prod-republish.csv   # ไฟล์เดียวกับ FILE3 ของขั้น 5 ได้
+echo "$COUNTS"
+# dry-run
+docker exec -it posternung-production-app \
+  python scripts/seed/poster_ops.py correction apply \
+  --target production --actor "$ACTOR" --reviewed-at "$REVIEWED_AT" \
+  --file "$FILE" --counts "$COUNTS" \
+  --audit-log /app/var/ops/audit/correction.jsonl
+H1='...'   # plan-hash ของรอบนี้ (ผูกกับ --file และ --counts) · ตรวจด้วย echo "$H1"
+# commit (backup ใหม่ → B1 ตามขั้น 1 ก่อน · TOTP รอบใหม่)
+docker exec -it posternung-production-app \
+  python scripts/seed/poster_ops.py correction apply \
+  --target production --actor "$ACTOR" --reviewed-at "$REVIEWED_AT" \
+  --file "$FILE" --counts "$COUNTS" \
+  --audit-log /app/var/ops/audit/correction.jsonl \
+  --commit --plan-hash "$H1" --backup-ref "/app/var/ops/backups/$B1"
 ```
 
 **ขั้น 5 — แถวที่แก้เกรดแล้วหลุดร้าน ต้องตามด้วยเส้นที่ 3 `publish=Y` (ไม่งั้นของไม่กลับขึ้นร้าน)**
@@ -1230,18 +1256,40 @@ poster_uuid,condition_grade,year,poster_type,restoration_status,tmdb_id,width_in
 
 เงื่อนไขที่ด่านของเส้นที่ 3 ตรวจ (ปฏิเสธทั้งไฟล์ถ้าไม่ผ่าน): ใบมี `condition_grade` ใน DB อยู่แล้ว
 (ไม่ต้องกรอกซ้ำ) · มี `verified_at` (ได้จากการ SIGN ข้างบน) · มีรูป FRONT · `count_actual` ไม่ว่าง
-และไม่ใช่ 0 (ผลนับใบจริง · ≥2 ผ่านได้เฉพาะเกรด mint) · `is_unique = true` · `--reviewed-at` ของรอบนี้ถูกเขียนเป็น `published_at`
-ด้วย (ไม่อยู่ในอนาคต) — ทำรอบ backup → dry-run → commit ซ้ำอีกหนึ่งรอบ ด้วย **lane `manual`**
-(flag ชุดเดียวกับ §7.2 — ไม่มี `--counts` ของเส้นนี้ เพราะ `count_actual` อยู่ในใบงานเอง):
+และไม่ใช่ 0 (ผลนับใบจริง · ≥2 ผ่านได้เฉพาะเกรด mint) · `is_unique = true` · `--reviewed-at` ของรอบนี้
+ถูกเขียนเป็น `published_at` ด้วย (ไม่อยู่ในอนาคต) — ทำรอบ backup ใหม่ → dry-run → commit อีกหนึ่งรอบ
+ด้วย **lane `manual`** (flag ชุดเดียวกับ §7.2 — ไม่มี `--counts` ของเส้นนี้ เพราะ `count_actual`
+อยู่ในใบงานเอง) — บล็อกเต็ม ตัวแปรประกาศก่อนใช้ทุกตัว:
 
 ```bash
+ACTOR='admin@example.com'               # แทนด้วยอีเมลแอดมิน google (ถ้าอยู่ shell เดิมไม่ต้องตั้งซ้ำ)
+REVIEWED_AT3='...'                      # เวลาที่ตัดสินใจเปิดขาย ISO-8601 พร้อม timezone · ห้ามอยู่ในอนาคต · จะกลายเป็น published_at
 FILE3=/app/scripts/seed/manual-entry-prod-republish.csv
+echo "$ACTOR" "$REVIEWED_AT3" "$FILE3"
+
+# 1. backup ใหม่ (ไม่ใช้ไฟล์ของรอบก่อน)
+docker exec posternung-production-db sh -c \
+  'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+   -t posters -t poster_attribute_reviews -t poster_images \
+   -f "/backups/$(date -u +%Y%m%dT%H%M%SZ).dump"'
+B3=$(docker exec posternung-production-db sh -c 'ls -t /backups | head -1'); echo "$B3"
+docker exec posternung-production-db sh -c "head -c5 /backups/$B3"; echo   # ต้องได้ PGDMP
+
+# 2. dry-run — จด plan-hash
 docker exec -it posternung-production-app \
   python scripts/seed/poster_ops.py manual apply \
-  --target production --actor "$ACTOR" --reviewed-at "$REVIEWED_AT" \
+  --target production --actor "$ACTOR" --reviewed-at "$REVIEWED_AT3" \
   --file "$FILE3" \
   --audit-log /app/var/ops/audit/manual.jsonl
-# commit: เพิ่ม --commit --plan-hash "$H3" --backup-ref "/app/var/ops/backups/$B3" (backup ใหม่ + plan-hash ใหม่ + TOTP ใหม่)
+H3='...'   # แทน ... ด้วย plan-hash ที่พิมพ์ · ตรวจด้วย echo "$H3"
+
+# 3. commit — TOTP รอบใหม่ · --reviewed-at เท่ากับ dry-run เป๊ะ
+docker exec -it posternung-production-app \
+  python scripts/seed/poster_ops.py manual apply \
+  --target production --actor "$ACTOR" --reviewed-at "$REVIEWED_AT3" \
+  --file "$FILE3" \
+  --audit-log /app/var/ops/audit/manual.jsonl \
+  --commit --plan-hash "$H3" --backup-ref "/app/var/ops/backups/$B3"
 ```
 
 dry-run ของเส้นที่ 5 พิมพ์รายการ "แถวที่จะหลุดร้านหลังรอบนี้" ให้อยู่แล้ว — ใช้รายการนั้นเป็นรายการ
