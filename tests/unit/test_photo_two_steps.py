@@ -35,7 +35,18 @@ def _imported_roots(path: Path) -> set[str]:
     return roots
 
 
-def _run_blocked(blocked: list[str], body: str) -> subprocess.CompletedProcess[str]:
+# ค่าที่ `app.core.config` ต้องมีตอน import — ส่งเองเพื่อไม่ให้เทสพึ่ง `.env` ของเครื่อง (CI ไม่มีไฟล์นั้น)
+APP_ENV = {
+    "ENVIRONMENT": "sit",
+    "DATABASE_URL": "postgresql+asyncpg://u:p@127.0.0.1:1/none",
+    "JWT_SECRET": "test-dummy-secret-not-a-real-key",
+    "MEDIA_BASE_URL": "https://media.invalid",
+}
+
+
+def _run_blocked(
+    blocked: list[str], body: str, extra_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     """รัน `body` ใน interpreter ใหม่ที่ import โมดูลใน `blocked` ไม่ได้ (`sys.modules[x] = None`)"""
     program = (
         "import sys\n"
@@ -49,6 +60,7 @@ def _run_blocked(blocked: list[str], body: str) -> subprocess.CompletedProcess[s
             "PYTHONPATH": str(REPO_ROOT),
             "PATH": "/usr/bin:/bin",
             "HOME": "/nonexistent",
+            **(extra_env or {}),
         },
         capture_output=True,
         text=True,
@@ -84,6 +96,7 @@ def test_the_row_writing_step_imports_and_plans_with_pillow_and_boto3_unavailabl
         "photo_entry.verify_objects([])\n"
         "assert not any(m.split('.')[0] in ('PIL', 'boto3', 'botocore') and sys.modules[m] for m in sys.modules)\n"
         "print('ok')\n",
+        APP_ENV,
     )
     assert result.returncode == 0 and "ok" in result.stdout, result.stderr
 
