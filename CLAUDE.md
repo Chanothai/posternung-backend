@@ -32,10 +32,13 @@ model 12 ตัว) ⇒ `../posternung-workspace/docs/proposals/marketplace-sche
 
 ## Architecture (บังคับ)
 ```
-app/{core,models,schemas,repositories,services,api/v1}
+app/{core,models,schemas,repositories,services,jobs,api/v1}
 ```
-Dependency ทางเดียว: `api → services → repositories → models`
+Dependency ทางเดียว: `api → services → repositories → models` และ `jobs → services → repositories → models`
 `api/` = thin controller เท่านั้น (ห้ามมี DB query) · business logic อยู่ใน `services/`
+`jobs/` = งานเบื้องหลังที่ไม่มีคนเรียก (วันนี้: `release_expired_reservations` — ADR-0034 Amendment 1) ·
+**ห้าม import FastAPI/starlette** (มีเทส) และไม่ตัดสิน/เขียนสถานะเอง — เรียก service เท่านั้น ·
+`app/main.py` lifespan เป็นแค่ผู้เริ่ม/หยุด
 
 ---
 
