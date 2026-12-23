@@ -345,16 +345,20 @@ async def test_latest_payment_ties_on_created_at_are_broken_by_id_desc(
         order = await _seed_order(
             db_session, seller, me, created_at=BASE + timedelta(days=n)
         )
+        # ผู้ชนะสลับทุกสองออร์เดอร์ (ไม่ผูกกับลำดับ insert ที่สลับทุกใบ) — ปล่อยให้ uuid4
+        # สุ่มผู้ชนะเอง ทั้งแปดใบจะออกสถานะเดียวกันได้ 1 ใน 128 รอบ แล้วเทสแดงเอง
+        low, high = sorted((uuid.uuid4(), uuid.uuid4()))
+        claimed_id, rejected_id = (high, low) if n // 2 % 2 else (low, high)
         rows = [
             Payment(
-                id=uuid.uuid4(),
+                id=claimed_id,
                 order_id=order.id,
                 status=PaymentStatus.CLAIMED,
                 amount_expected=Decimal("4500.00"),
                 created_at=BASE,
             ),
             Payment(
-                id=uuid.uuid4(),
+                id=rejected_id,
                 order_id=order.id,
                 status=PaymentStatus.REJECTED,
                 amount_expected=Decimal("4500.00"),
