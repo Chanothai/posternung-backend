@@ -29,6 +29,9 @@ services:
       # TOTP secret (②) — enroll ครั้งเดียวด้วย scripts/ops_totp.py แล้ว mode 0400
       - ${OPS_TOTP_SECRET_PATH:?OPS_TOTP_SECRET_PATH ต้องตั้งใน .env.production}:/run/secrets/ops-totp:ro
     environment:
+      # ตัวปล่อยการจองที่หมดเวลา (ADR-0034 A1-D3 · INF-61) — ค่าเริ่ม 60 วินาที · ปิด: ตั้ง 0
+      # ใน .env.production (deploy.sh ใช้ `--env-file .env.production` ขยายค่านี้)
+      RESERVATION_RELEASE_INTERVAL_SECONDS: ${RESERVATION_RELEASE_INTERVAL_SECONDS:-60}
       OPS_AUDIT_DIR: /app/var/ops/audit
       OPS_BACKUP_DIR: /app/var/ops/backups
       OPS_TOTP_SECRET_PATH: /run/secrets/ops-totp
