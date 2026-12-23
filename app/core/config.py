@@ -6,7 +6,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -31,6 +31,11 @@ class Settings(BaseSettings):
 
     # ---- Reservation (F3 — ยังไม่มี consumer, เตรียม config ไว้) ----
     RESERVE_TTL_MINUTES: int = 15
+
+    # ---- ตัวปล่อยการจองที่หมดเวลา (ADR-0034 Amendment 1 A1-D3 · INF-61) ----
+    # คาบเป็นวินาที · `0` = ปิด (default ในโค้ด) · compose ของ SIT/production ให้ค่าเริ่ม 60
+    # ความถูกต้องไม่ขึ้นกับคาบ — คาบกำหนดแค่ว่าป้าย "จองอยู่" ค้างเกินเวลาได้นานเท่าไร
+    RESERVATION_RELEASE_INTERVAL_SECONDS: int = Field(default=0, ge=0)
 
     # ---- Rate limit ของเส้นจอง (ADR-0037 D3 · D6 · มติเจ้าของ 2026-09-15 ที่ GATE 3) ----
     # 🔴 **นี่คือบ้านเดียวของตัวเลขนี้** — ห้ามก๊อปไปเขียนซ้ำใน decorator หรือในเทส

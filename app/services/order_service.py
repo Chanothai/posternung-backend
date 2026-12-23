@@ -191,7 +191,7 @@ async def _transfer_claimed_for(
 
 async def release_due_reservations(
     session: AsyncSession, *, poster_id: uuid.UUID, at: datetime
-) -> None:
+) -> list[uuid.UUID]:
     """ปิดการจองที่หมดอายุของโปสเตอร์ใบนี้ + คืนของขึ้นชั้น (ADR-0033 **D4**)
 
     🔴 **public โดยตั้งใจ — ผู้เรียกที่สองคือ scheduler ของ `ADR-0034`** (INF-33 AC-7)
@@ -210,7 +210,11 @@ async def release_due_reservations(
     อีกตัวคือความทันเวลา** และทั้งคู่ต้องเรียกฟังก์ชันนี้ตัวเดียวกัน
 
     ผู้เรียกต้องล็อกแถว `posters` มาก่อนแล้ว (สมอของ ADR-0033 D3)
+
+    คืน id ของการจองที่ **ถูกพลิกเป็น `expired` จริงรอบนี้** (ว่างถ้าไม่มี) — ให้ตัวรัน
+    ของ INF-61 ลง log ได้ว่าปล่อยใบไหน · ตัวตัดสินยังอยู่ที่นี่ที่เดียว
     """
+    released: list[uuid.UUID] = []
     for reservation in await reservation_repository.list_active_for_poster(
         session, poster_id
     ):
@@ -234,6 +238,8 @@ async def release_due_reservations(
             reason="reservation expired",
             at=at,
         )
+        released.append(reservation.id)
+    return released
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -437,6 +443,12 @@ async def create_order(
     poster = await poster_repository.get_for_update(session, reservation.poster_id)
     if poster is None:
         raise PosterNotFound()
+
+    # 🔴 อ่านแถวจองซ้ำ **ใต้ล็อก** (ADR-0034 A1-D6) — ค่าที่อ่านข้างบนเกิดก่อนรอล็อก
+    # ถ้าตัวรันปล่อยการจองนี้ระหว่างที่เรารอ ค่านั้นเก่าแล้ว (ใช้ได้แค่หา `poster_id`)
+    reservation = await reservation_repository.get_by_id(session, reservation_id)
+    if reservation is None:
+        raise ReservationNotFound()
 
     if reservation.user_id != buyer_user_id:
         # ไม่บอกว่า "เป็นของคนอื่น" — ตอบเหมือนไม่มีใบนี้ (กันการไล่เดา id)

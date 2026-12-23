@@ -3,6 +3,11 @@
 Behavior ต่าง env ได้เฉพาะจาก config (12-Factor) — docs/CORS มาจาก settings เท่านั้น
 """
 
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
+
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,15 +24,51 @@ from app.core.config import settings
 from app.core.database import async_session_maker
 from app.core.exceptions import AppError
 from app.core.limiter import limiter
+from app.jobs.release_expired_reservations import run_release_loop
 
 # docs เปิด/ปิดจาก config — production (DOCS_ENABLED=false) จะได้ 404 ทุก docs path
 _docs_url = "/docs" if settings.DOCS_ENABLED else None
 _redoc_url = "/redoc" if settings.DOCS_ENABLED else None
 _openapi_url = "/openapi.json" if settings.DOCS_ENABLED else None
 
+
+def _make_job_logs_visible() -> None:
+    """uvicorn ตั้ง handler ให้เฉพาะ logger ของมันเอง — logger ของ `app.*` ไม่มี handler
+    และ root อยู่ที่ WARNING ⇒ `logger.info()` ของตัวรันจะไม่ออก `docker logs` เลย
+    เปิดเฉพาะ `app.jobs` (ไม่แตะ root ⇒ log ของส่วนอื่นไม่ดังขึ้น)"""
+    job_logger = logging.getLogger("app.jobs")
+    if job_logger.handlers:
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
+    job_logger.addHandler(handler)
+    job_logger.setLevel(logging.INFO)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """แค่เริ่มและหยุดตัวปล่อยการจองที่หมดเวลา (ADR-0034 A1-D2) — ตัวงานอยู่ที่
+    `app/jobs/` · เริ่มเป็น task ไม่ await ⇒ ไม่ถ่วงการเริ่มรับ request"""
+    task: asyncio.Task[None] | None = None
+    interval = settings.RESERVATION_RELEASE_INTERVAL_SECONDS
+    if interval > 0:
+        _make_job_logs_visible()
+        task = asyncio.create_task(
+            run_release_loop(async_session_maker, interval_seconds=interval)
+        )
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
 app = FastAPI(
     title="Poster Nung API",
     version="0.1.0",
+    lifespan=lifespan,
     docs_url=_docs_url,
     redoc_url=_redoc_url,
     openapi_url=_openapi_url,
