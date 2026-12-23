@@ -164,3 +164,92 @@ def test_no_credential_can_be_passed_on_the_command_line(monkeypatch, capsys) ->
         "R2_SECRET_ACCESS_KEY",
         "R2_BUCKET",
     }
+
+
+# --------------------------------------------------------------------------
+# README §เส้นที่ 8 — รูปร่างของคำสั่งที่คนจะก๊อปไปรันบน production (A10-D1 · INF-59)
+# --------------------------------------------------------------------------
+
+README = Path(photo_entry.__file__).with_name("README.md")
+
+
+def _section() -> str:
+    text = README.read_text(encoding="utf-8")
+    return text[
+        text.index("### เส้นที่ 8 — นำเข้ารูป") : text.index(
+            "## 6. กติกาที่ใช้ร่วมกันทุกตัว"
+        )
+    ]
+
+
+def test_readme_production_steps_are_full_commands_in_the_right_order() -> None:
+    section = _section()
+    markers = [
+        "# P1 ",
+        "photo_upload.py --dir <โฟลเดอร์รูป> \\\n  --out <ใบรายการ>.csv --public-base-url",
+        "# P2 ",
+        "read -rs R2_SECRET_ACCESS_KEY",
+        "--public-base-url <URL สาธารณะของ bucket production> --commit",
+        "# P3 ",
+        "scp <ใบรายการ>.csv",
+        "# P4 ",
+        "-t posters -t poster_attribute_reviews -t poster_images",
+        "# P5 ",
+        "poster_ops.py photo apply \\\n  --target production",
+        "# P6 ",
+        "poster_ops.py photo apply --commit",
+        '--plan-hash "$H3" --backup-ref "/app/var/ops/backups/$B3"',
+        "# P7 ",
+        "tail -2 /opt/posternung-ops/audit/photo.jsonl",
+        "# P8 ",
+        "unset R2_ENDPOINT_URL",
+        "ซ้อมบน SIT ก่อนเสมอ",
+        "-p posternung-sit",
+        "ROLLBACK",
+    ]
+    positions = []
+    cursor = 0
+    for marker in markers:
+        found = section.index(marker, cursor)  # ต้องเจอหลังตัวก่อนหน้า = เรียงตามลำดับ
+        positions.append(found)
+        cursor = found
+    assert positions == sorted(positions)
+
+
+def test_readme_rollback_is_its_own_section_and_never_follows_the_normal_steps_directly() -> (
+    None
+):
+    section = _section()
+    rollback_heading = section.index("#### เส้นที่ 8 — ROLLBACK")
+    last_step = section.index("# P8 ")
+    sit_rehearsal = section.index("ซ้อมบน SIT ก่อนเสมอ")
+    assert last_step < sit_rehearsal < rollback_heading  # มีหัวข้อ/ขั้นซ้อมคั่นกลาง
+    # ไม่มีคำสั่งกู้ติดอยู่ในบล็อกขั้นปกติ (บล็อก bash ของ P1–P8 ปิดก่อน ROLLBACK)
+    steps_block = section[section.index("# P1 ") : last_step]
+    assert "pg_restore" not in steps_block and "rollback" not in steps_block.lower()
+    assert "ห้ามลบ object" in section[rollback_heading:]
+
+
+def test_readme_never_tells_the_operator_to_pass_a_secret_or_a_target_to_the_upload_step() -> (
+    None
+):
+    section = _section()
+    for line in section.splitlines():
+        if "photo_upload.py" in line and "scripts/seed/photo_upload.py" in line:
+            assert "--target" not in line and "SECRET" not in line
+    assert "R2_SECRET_ACCESS_KEY=" not in section  # ไม่มีรูป NAME=value ของ secret
+    assert "--reviewed-at" not in section.split("#### เส้นที่ 8 บน production")[
+        1
+    ].split("ซ้อมบน SIT")[0].replace("ไม่มี `--reviewed-at`", "")
+
+
+def test_readme_no_longer_carries_the_texts_that_were_false() -> None:
+    text = README.read_text(encoding="utf-8")
+    assert (
+        "ไฟล์เดิมจึงถูก**ข้าม" not in text
+    )  # "รันซ้ำได้ = ข้ามไฟล์เดิมตาม hash" (เท็จ)
+    assert "แค่สามเส้น" not in text
+    assert "`photo` ติด `BL-153`" not in text
+    assert "เส้นที่ 7 กับ 8 มีแค่" not in text
+    assert "photo_entry.py --dir" not in text  # ธง --dir ย้ายไปขั้นอัปแล้ว
+    assert "PRODUCTION_LANES" in text
