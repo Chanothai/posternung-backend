@@ -43,15 +43,42 @@ async def get_active_reservation(
 async def get_by_id(
     session: AsyncSession, reservation_id: uuid.UUID
 ) -> Reservation | None:
-    """อ่านแถวเดียวด้วย id — ไม่ล็อก
+    """อ่านแถวเดียวด้วย id — **ไม่ล็อกเอง**
 
-    ไม่ต้องล็อกเพราะผู้เรียก (`order_service.create_order()`) ล็อกแถว `posters`
-    ซึ่งเป็น **สมอเดียวของทั้งระบบ** ไปแล้ว (ADR-0033 D3) และทุกเส้นทางที่เขียน
-    `reservations` ของโปสเตอร์ใบนั้นต้องผ่านสมอตัวเดียวกัน
+    ฟังก์ชันนี้ไม่ได้ล็อกอะไร ความถูกต้องของค่าที่ได้มาจาก *ลำดับที่ผู้เรียกเรียก*:
+    ผู้เรียกที่จะ **ตัดสินจากสถานะของแถว** ต้องเรียกมันหลังล็อกแถว `posters`
+    (สมอเดียวของทั้งระบบ — ADR-0033 D3) ไม่ใช่ก่อน · `order_service.create_order()`
+    เรียกสองครั้งโดยตั้งใจ: ครั้งแรกเพื่อรู้ว่าจะล็อกโปสเตอร์ใบไหน (ค่านี้ใช้ได้แค่
+    หา `poster_id`) ครั้งที่สองใต้ล็อกเพื่อตัดสินจริง (ADR-0034 A1-D6)
+
+    🔴 **`populate_existing=True` ต้องอยู่ — ห้ามลบ** เหตุผลเดียวกับ
+    `poster_repository.get_for_update()`: ถ้า session นี้เคยโหลดแถวนี้ไว้แล้ว
+    identity map จะคืน object เดิมโดยไม่ refresh แม้ query จะอ่านค่าล่าสุดมาแล้ว ⇒
+    การอ่านครั้งที่สองใต้ล็อกจะได้สถานะเก่าก่อนที่ใครปล่อยการจองระหว่างรอล็อก
     """
     return await session.scalar(
-        select(Reservation).where(Reservation.id == reservation_id)
+        select(Reservation)
+        .where(Reservation.id == reservation_id)
+        .execution_options(populate_existing=True)
     )
+
+
+async def list_poster_ids_with_active_reservation(
+    session: AsyncSession,
+) -> Sequence[uuid.UUID]:
+    """`poster_id` (id ล้วน ไม่ซ้ำ) ของทุกใบที่มีการจอง `active` — **ไม่มีเงื่อนไขเวลา**
+
+    🔴 ตั้งใจไม่กรอง `expires_at` — ตัวตัดสินว่าอะไรหมดเวลามีที่เดียวคือ
+    `order_service.release_due_reservations()` (ADR-0034 A1-D4 ข้อ 2) · ผลนี้เป็นแค่
+    "ใบงานที่ต้องไปดู" อ่านโดยไม่ล็อก จึงอาจเก่าได้ — ผู้ใช้ต้องล็อกแล้วอ่านซ้ำ
+    """
+    result = await session.execute(
+        select(Reservation.poster_id)
+        .where(Reservation.status == ReservationStatus.active)
+        .distinct()
+        .order_by(Reservation.poster_id)
+    )
+    return result.scalars().all()
 
 
 async def list_active_for_poster(
@@ -85,8 +112,8 @@ async def count_active_for_user(
     ⇒ ถ้านับด้วย `status` อย่างเดียว ผู้ใช้ที่ปล่อยจองหลุดครบเพดาน
     **จะจองอะไรไม่ได้อีกเลยตลอดกาล**
 
-    🔴 **และจะอ้างว่า "scheduler เก็บที่เหลือ" ไม่ได้** — scheduler เป็นของ INF-33
-    **AC-7** ซึ่งยังไม่มีอยู่จริง · เพดานที่ยิงผิดโดยไม่มีเจ้าของแย่กว่าไม่มีเพดาน
+    🔴 **และจะอ้างว่า "ตัวรันเก็บที่เหลือ" ไม่ได้** — ตัวรันของ INF-61 มาเป็นคาบและ
+    ปิดได้ด้วย config · เพดานต้องถูกโดยไม่ขึ้นกับว่ามันเดินอยู่ไหม
 
     `at` เป็นพารามิเตอร์ **repository ห้ามอ่านนาฬิกาเอง** (ADR-0033 D2 ข้อ 3)
     """

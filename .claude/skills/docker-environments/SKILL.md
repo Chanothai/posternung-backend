@@ -87,6 +87,33 @@ recreate → **ลบตัวเดิมสำเร็จ** → สร้า�
 | bind-mount credential แล้ว container error แบบงงๆ (เช่น `IsADirectoryError`) | source path บน host **ยังไม่มีไฟล์อยู่** ตอน `up` — Docker เห็น path ที่ยังไม่มีจะสร้างเป็น**โฟลเดอร์เปล่า**ให้เงียบๆ แทนที่จะ error ทันที | สร้างไฟล์ credential บน host **ให้เสร็จก่อน** รัน `up` เสมอ ไม่ใช่หลัง |
 | เปลี่ยน `POSTGRES_PASSWORD` ใน `.env.sit` แล้ว container ต่อ DB ไม่ได้ | Postgres image ตั้ง user/password จาก env **เฉพาะตอน init data directory ที่ยังว่างเปล่า** — ถ้า volume (`pgdata-sit`) มีข้อมูลจากรอบก่อนอยู่แล้ว password ใหม่จะไม่มีผล | ลบ volume เดิมด้วย `down -v` ถ้าต้องเปลี่ยน password จริงๆ (ข้อมูล test ใน sit หายได้ ไม่ใช่ปัญหา) |
 
+## ตัวปล่อยการจองที่หมดเวลา — ดู log และปิด (ADR-0034 Amendment 1 · INF-61)
+
+รันเป็น background task **ใน container `app` เดิม** (ไม่มี container เพิ่ม) · คาบมาจาก
+`RESERVATION_RELEASE_INTERVAL_SECONDS` (SIT/production ได้ค่าเริ่ม 60 จาก compose · `0` = ปิด)
+
+```bash
+# ดู log — ทุกบรรทัดมี `app.jobs.release_expired_reservations:` ต่อจากระดับ (INFO/ERROR)
+docker logs <container> 2>&1 | grep app.jobs
+#   ... reservation release loop started interval_seconds=60   ← ตอน container เริ่ม
+#   ... released poster_id=<uuid> reservation_id=<uuid>        ← ทุกครั้งที่ปล่อยจริง
+#   ... release failed poster_id=<uuid> error_class=<ชื่อคลาส>  ← ใบที่ล้ม (ไม่มีข้อความ exception)
+#   ... release round finished released=N failed=M              ← สรุป เฉพาะรอบที่มีใบล้ม
+#   ... release round failed error_class=<ชื่อคลาส>             ← ทั้งรอบล้ม เช่น DB หลุด
+# รอบที่ไม่มีอะไรทำเงียบสนิท — ไม่เห็นบรรทัดไม่ได้แปลว่าลูปตาย (ดู "started" หลัง restart)
+
+# ปิด: ตั้ง RESERVATION_RELEASE_INTERVAL_SECONDS=0 ใน .env.<env> แล้ว recreate
+#   production → re-run job deploy ใน GitHub Actions (IMAGE_TAG ต้องมาจาก deploy.sh)
+#   sit → ต้องมี -p เสมอ:
+docker compose -p posternung-sit -f docker-compose.yml -f docker-compose.sit.yml --env-file .env.sit up -d app
+```
+
+🔴 compose ขยาย `${RESERVATION_RELEASE_INTERVAL_SECONDS:-60}` จากไฟล์ที่ **`--env-file`** ชี้
+(`environment:` ชนะ `env_file:`) ⇒ ลืม `--env-file` = ค่าใน env file ถูกมองข้ามเงียบ ๆ ·
+ตรวจก่อนเชื่อ: `docker compose ... --env-file .env.<env> config | grep RESERVATION_RELEASE`
+(ห้ามรัน `config` เปล่า ๆ แล้วพิมพ์ทั้งก้อน — มี secret) · ถ้าลูปค้างเฉย ๆ **ไม่มีอะไรแจ้ง**
+(ยอมรับใน A1-D1) ผลคือป้าย "จองอยู่" ค้าง แต่ยังจองทับได้
+
 ## อะไรอยู่ใน image · อะไร bind-mount
 
 `Dockerfile` COPY แค่ **`app/` · `alembic/` · `alembic.ini`** — โฟลเดอร์อื่นในรีโป

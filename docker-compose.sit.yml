@@ -5,6 +5,13 @@ services:
     container_name: posternung-sit-app
     env_file: !override        # แทนที่ base [.env] ด้วย .env.sit (ไม่ใช่ !reset ที่ลบทิ้ง)
       - .env.sit               # config ของ sit เท่านั้น (DATABASE_URL ชี้ db ของ sit)
+    environment:
+      # ตัวปล่อยการจองที่หมดเวลา (ADR-0034 A1-D3 · INF-61) — ค่าเริ่ม 60 วินาที
+      # ปิด/เปลี่ยน: ตั้ง RESERVATION_RELEASE_INTERVAL_SECONDS ใน .env.sit (0 = ปิด)
+      # ⚠️ `environment:` ชนะ `env_file:` และ compose ขยาย ${...} จากไฟล์ที่ `--env-file`
+      # ชี้ (ไม่ใช่จาก env_file ของ service) ⇒ ต้องรันด้วย `--env-file .env.sit` เสมอ (ทุกคำสั่งใน
+      # skill docker-environments ทำอยู่แล้ว) ไม่งั้นค่าใน .env.sit ถูกมองข้าม
+      RESERVATION_RELEASE_INTERVAL_SECONDS: ${RESERVATION_RELEASE_INTERVAL_SECONDS:-60}
     volumes:
         - ${FIREBASE_SA_HOST_PATH:?ต้องตั้งค่าใน .env.sit}:/run/secrets/firebase-sa.json:ro
         # tooling ที่ **ไม่ได้อยู่ใน image** (Dockerfile COPY แค่ app/ alembic/ alembic.ini)
