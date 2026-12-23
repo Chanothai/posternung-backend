@@ -1,69 +1,46 @@
 #!/usr/bin/env python3
-"""เส้นที่ 8 — นำเข้ารูปจากโฟลเดอร์ในเครื่อง (ADR-0026 **D10** · INF-27 AC-7)
+"""เส้นที่ 8 ขั้นที่ 2 — เขียนแถว `poster_images` จากใบรายการ (ADR-0015 Amendment 10 · INF-59)
 
-    ./venv/bin/python scripts/seed/photo_entry.py --dir photos            # dry-run
-    ./venv/bin/python scripts/seed/photo_entry.py --dir photos --commit
+    ./venv/bin/python scripts/seed/photo_entry.py --manifest <ใบรายการ.csv>            # dry-run
+    ./venv/bin/python scripts/seed/photo_entry.py --manifest <ใบรายการ.csv> --commit
 
-โครงโฟลเดอร์ที่รับ — **หนึ่งโฟลเดอร์ = หนึ่งใบ ชื่อโฟลเดอร์คือ `poster_uuid`**
+ใบรายการมาจาก `photo_upload.py` (ขั้นที่ 1 — อัปรูปจากเครื่องผู้ดูแล) · ขั้นตอนเต็มต่อ target
+(dev · sit · production) อยู่ที่ `scripts/seed/README.md` §เส้นที่ 8 — **ไม่เขียนซ้ำที่นี่**
 
-    photos/
-      3f2a8c91-…-…/            ← poster_uuid ของใบนั้น
-        front.jpg              → kind=FRONT
-        front-02.jpg           → kind=FRONT  (ชิ้นที่สองของกลุ่ม)
-        back.jpg               → kind=BACK
-        defect-01.jpg          → kind=DEFECT
-        defect-02.jpg          → kind=DEFECT
+🔴 **ขั้นนี้ไม่มี Pillow/boto3 และไม่มี credential ของ bucket** (`ADR-0006` A1-D2) — ห้าม import
+สองไลบรารีนั้นที่ไหนในไฟล์นี้ (มีเทส) · ตรวจว่า object มีจริงด้วยการ GET ทาง `MEDIA_BASE_URL`
+ของ target แล้วเทียบ sha256 เท่านั้น
 
-🔴 **นี่คือทางเข้าเดียวของรูปนับจากนี้** (ADR-0026 D10) — `migrate_to_r2.py` ซึ่งดึงรูป
-จาก CDN ของ TikTok ถูก retire โดยตั้งใจใน PR #66 เพราะเป็นขั้นนำเข้าครั้งเดียวที่จบไปแล้ว
-และ input ต้นทางไม่มีในเครื่องอีก
+## โหมดเดียว: โฟลเดอร์ของใบ = รูปทั้งหมดของใบนั้นหลังรอบนี้ (A10-D3)
 
-## ด่านชื่อไฟล์ — fail-closed ทั้งรอบ ไม่ใช่ข้ามทีละไฟล์ (AC-7)
+ต่อใบ เทียบ `storage_key` ในใบรายการกับแถวที่มีอยู่ใน DB:
 
-ชื่อที่แปลเป็น `kind` ไม่ได้ = **ปฏิเสธทั้งรอบก่อนแตะอะไรเลย** · **ไม่มี default**
-· เหตุผล: `kind` ผิด = รูปตำหนิกลายเป็นรูปหน้าใบบนหน้า Home ซึ่งผู้ซื้อเห็นทันที
-(ADR-0026 D9) · ราคาของการเดาผิดสูงกว่าการให้คนเปลี่ยนชื่อไฟล์มาก
-· ทรงเดียวกับเส้นที่ 6: **รูปแบบข้อมูลผิด = ปฏิเสธทั้งไฟล์** (ADR-0024 A-D6)
+| กรณี | ทำ |
+|---|---|
+| key อยู่ในใบรายการ ไม่มีแถว | **เพิ่ม** |
+| มีแถว ไม่อยู่ในใบรายการ | **ลบ** (แถวเท่านั้น — ไม่ลบ object ใน bucket) |
+| key ตรงและค่าอื่นตรงทั้งหมด (kind · sort_order · is_primary · กว้าง · สูง) | **คงเดิม** — รันซ้ำ = ไม่เขียนอะไร |
+| key ตรงแต่ค่าอื่นต่าง | **แทนที่** = ลบแล้วเพิ่มแถวใหม่ (ไม่มีทางที่ "คงเดิม" เงียบ ๆ ทั้งที่ค่าไม่ตรง) |
 
-## `sort_order` — คำนวณจาก *แถบของ kind นั้น* ห้ามต่อท้าย max ข้ามกลุ่ม (ADR-0026 D5)
+ลบก่อนเพิ่ม ทั้งไฟล์ในทรานแซกชันเดียว (`uq_poster_images_primary` ไม่ deferrable · ผู้อ่านเห็นชุดเดิม
+หรือชุดใหม่ ไม่มีจังหวะที่ใบเหลือ `FRONT` 0 รูป) · **เขียนได้แค่ตาราง `poster_images`** — ไม่แตะ `posters`
+(ไม่ขยับ `status`/`verified_at`/`published_at` · A10-D7)
 
-`FRONT` 0–99 · `BACK` 100–199 · `DEFECT` 200–299 · ภายในกลุ่มเรียงตาม `NN` ในชื่อไฟล์
-· ใบที่มีรูปเดิมอยู่แล้ว **นับต่อจากเลขสูงสุด *ในแถบเดียวกัน*** ไม่ใช่จาก `max()` ทั้งใบ
-— ต่อท้ายข้ามกลุ่มเมื่อไหร่ รูปหน้าใบที่เพิ่มทีหลังจะไปโผล่หลังรูปตำหนิ
+## ลำดับ (กติกาล็อก/ด่านสถานะอยู่ที่ skill `stock-integrity` · A10-D5 ทรง A9-D6)
 
-## ทำไม `--commit` ต้องมี Pillow + boto3 แต่ dry-run ไม่ต้อง
-
-สองไลบรารีนี้อยู่ใน `requirements-dev.txt` **ไม่ใช่ `requirements.txt`** — เป็นเครื่องมือ
-ของ operator ไม่ใช่ของ API runtime · dry-run วางแผนได้ครบโดยไม่ต้องมี (ตรวจชื่อไฟล์ ·
-แถบ · ซ้ำ) แต่**บอกตรง ๆ ในรายงานว่ายังไม่ได้ตรวจว่าไฟล์เป็นรูปจริง**
-🔴 `--commit` **hard-require ทั้งคู่** — ไม่มีโหมด "อัปโหลดโดยไม่ล้าง EXIF"
-(รูปจากมือถือมี GPS ของบ้านคนขายติดมาด้วย)
-
-## ความไม่เป็นอะตอมที่ยอมรับแล้ว — อัปโหลดก่อน แล้วค่อย INSERT
-
-R2 ไม่อยู่ในทรานแซกชันเดียวกับ DB · ถ้า INSERT ล้มหลังอัปโหลดสำเร็จ จะเหลือ object
-กำพร้าใน R2 · **เลือกทางนี้เพราะทิศตรงข้ามแย่กว่า**: แถวใน DB ที่ชี้ object ที่ไม่มีจริง
-= รูปเสียบนหน้าร้าน ส่วน object กำพร้า = เปลืองพื้นที่ไม่กี่บาทและไม่มีใครเห็น
-· เมื่อเกิดขึ้น สคริปต์ **พิมพ์ key ที่กำพร้าออกมาให้ครบ** เพื่อให้ตามลบได้
-
-## idempotent — รันซ้ำไม่สร้างแถวซ้ำ
-
-`storage_key` มี **sha256 ของเนื้อไฟล์** อยู่ในชื่อ ⇒ ไฟล์เดิมได้ key เดิมเสมอ
-· ก่อนวางแผน สคริปต์อ่าน key ที่ใบนั้นมีอยู่แล้วมาเทียบ **ถ้าแฮชซ้ำ = ข้ามแถวนั้น
-พร้อมรายงาน** ไม่ใช่ปฏิเสธทั้งรอบ (ทรงเดียวกับ ADR-0024 A-D6)
+อ่านใบรายการ (fail-closed) → GET ทุก key เทียบ sha256 → อ่านสถานะ → แผน → ปฏิเสธทั้งไฟล์ถ้าใบใด
+ไม่ใช่ `available` / มี reservation `active` / มีออร์เดอร์ที่ยังไม่จบ → (production) ด่าน ①–⑧ → `intent`
+→ ล็อก `posters` เรียง id → คำนวณแผนและสถานะซ้ำ ต้องเท่าเดิม → ลบ → เพิ่ม → commit → `committed`
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import os
-import re
 import sys
 import uuid
-from datetime import datetime, timezone
 from dataclasses import dataclass, field
-from enum import Enum
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +48,12 @@ SEED_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SEED_DIR.parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
+from scripts.seed._photo_manifest import (  # noqa: E402
+    BANDS,
+    ManifestEntry,
+    fetch,
+    parse_manifest,
+)
 from scripts.seed._shared import PrecheckError  # noqa: E402
 from scripts.seed.apply_suggestions import _load_env  # noqa: E402
 
@@ -83,454 +66,509 @@ from scripts.seed.manual_entry import (  # noqa: E402
     assert_target,
 )
 
-DEFAULT_PHOTO_DIR = SEED_DIR / "photos"
-
-# นามสกุลที่รับ — ตัวเล็กเท่านั้น (ADR-0026 D2: ฝั่งชื่อไฟล์เป็น lowercase)
-ALLOWED_SUFFIXES = (".jpg", ".jpeg", ".png")
-
-# ══════════════════════════════════════════════════════════════════════════
-# ADR-0026 D5 — แถบของ sort_order ต่อ kind
-#
-# 🔴 ต้องตรงกับ `ck_poster_images_sort_order_band` ใน app/models/poster.py และ
-#    migration a1f4d7b93e28 เป๊ะ · ถ้าไม่ตรง แถวจะถูก DB ปฏิเสธตอน INSERT
-#    (ซึ่งถูกแล้ว — พังดังดีกว่าเรียงผิดเงียบ ๆ)
-# ══════════════════════════════════════════════════════════════════════════
-BAND_SIZE = 100
-BANDS: dict[str, int] = {"FRONT": 0, "BACK": 100, "DEFECT": 200}
-
-# ชื่อไฟล์ → kind · **lowercase เท่านั้น** และ **นี่คือจุดแปลงที่เดียวของทั้งระบบ**
-# (ADR-0026 D2) — ชั้นอื่นเห็น UPPERCASE หมด ห้ามรับสองรูปแบบที่อื่น
-_STEM = re.compile(r"^(?P<kind>front|back|defect)(?:-(?P<seq>\d{1,2}))?$")
-
-
-class PhotoAction(str, Enum):
-    UPLOAD = "UPLOAD"
-    SKIP_ALREADY = "SKIP_ALREADY"  # แฮชเดิมมีอยู่แล้วในใบนี้ — รันซ้ำ
+LANE = "photo"
 
 
 @dataclass(frozen=True)
-class PlannedPhoto:
-    poster_id: uuid.UUID
-    path: Path
+class ExistingImage:
+    id: uuid.UUID
+    storage_key: str
     kind: str
     sort_order: int
-    storage_key: str
-    sha256: str
     is_primary: bool
-    action: PhotoAction
+    width_px: int | None
+    height_px: int | None
 
 
 @dataclass(frozen=True)
-class PosterPhotoState:
-    """สิ่งที่ต้องรู้เกี่ยวกับใบหนึ่งก่อนวางแผน — มาจาก DB ทั้งหมด"""
+class PosterState:
+    """ทุกอย่างที่แผนของใบหนึ่งขึ้นกับ — อ่านจาก DB ทั้งหมด (AC-7: ไม่ป้อนค่าเอง)"""
 
     exists: bool
-    has_primary: bool
-    # เลข sort_order สูงสุดที่ใช้ไปแล้วในแต่ละแถบ (ไม่มี = ยังไม่มีรูปในแถบนั้น)
-    max_in_band: dict[str, int] = field(default_factory=dict)
-    # แฮชของรูปที่ใบนี้มีอยู่แล้ว — ใช้ตัดสิน SKIP_ALREADY
-    known_hashes: frozenset[str] = frozenset()
+    title: str
+    status: Any
+    on_shop: bool
+    has_active_reservation: bool
+    has_live_order: bool
+    images: tuple[ExistingImage, ...]
 
 
-def parse_kind(filename: str) -> tuple[str, int]:
-    """ชื่อไฟล์ → (`kind` แบบ UPPERCASE, ลำดับในกลุ่ม)
+@dataclass(frozen=True)
+class PosterPlan:
+    """แผนของใบหนึ่ง · เทียบด้วย `==` ตอนตรวจซ้ำใต้ล็อก — **สถานะอยู่ในแผน** จึงจับทั้งรูปที่ขยับ
+    และสถานะที่ขยับ (reserve/ออร์เดอร์เข้ามาระหว่างรอ) ในการเทียบเดียว"""
 
-    🔴 **fail-closed** — ชื่อที่ไม่เข้าแบบ raise `PrecheckError` เสมอ **ไม่มี default**
-    · `front.jpg` → `("FRONT", 0)` · `defect-02.jpg` → `("DEFECT", 2)`
-    · `FRONT.JPG` **ไม่ผ่าน** โดยตั้งใจ (ADR-0026 D2 — ฝั่งชื่อไฟล์เป็น lowercase
-      เท่านั้น · การรับตัวใหญ่ด้วยคือการยอมรับสองรูปแบบที่ขอบเดียวกัน ซึ่ง D2 ห้าม)
-    """
-    path = Path(filename)
-    if path.suffix not in ALLOWED_SUFFIXES:
-        raise PrecheckError(
-            f"`{filename}` — นามสกุลไม่รองรับ · รับเฉพาะ "
-            f"{' · '.join(ALLOWED_SUFFIXES)} (ตัวเล็ก)"
+    poster_id: uuid.UUID
+    title: str = field(compare=False)
+    status: Any
+    on_shop: bool
+    has_active_reservation: bool
+    has_live_order: bool
+    remove: tuple[ExistingImage, ...]
+    add: tuple[ManifestEntry, ...]
+    keep: tuple[str, ...]
+    # จำนวนรูปแยกชนิด ก่อน → หลัง (รายงานอย่างเดียว · derive จากสองข้างบนอยู่แล้ว)
+    before: tuple[tuple[str, int], ...] = field(compare=False)
+    after: tuple[tuple[str, int], ...] = field(compare=False)
+
+    @property
+    def replaced(self) -> tuple[str, ...]:
+        return tuple(
+            sorted(
+                {r.storage_key for r in self.remove} & {a.storage_key for a in self.add}
+            )
         )
-    matched = _STEM.match(path.stem)
-    if matched is None:
-        raise PrecheckError(
-            f"`{filename}` — อ่านชนิดของรูปจากชื่อไฟล์ไม่ได้\n"
-            "  รับเฉพาะ: front.jpg · front-NN.jpg · back.jpg · back-NN.jpg · defect-NN.jpg\n"
-            "  (ตัวเล็กเท่านั้น · NN เป็นเลข 1–2 หลัก)\n"
-            "  🔴 ไม่มีค่า default โดยตั้งใจ — เดาผิดแปลว่ารูปตำหนิไปโผล่หน้า Home "
-            "ในฐานะรูปหน้าใบ (ADR-0026 D9) ซึ่งผู้ซื้อเห็นทันที"
-        )
-    return matched.group("kind").upper(), int(matched.group("seq") or 0)
+
+    @property
+    def changes(self) -> int:
+        return len(self.remove) + len(self.add)
 
 
-def build_storage_key(
-    poster_id: uuid.UUID, sort_order: int, digest: str, suffix: str
-) -> str:
-    """`posters/public/{uuid}/{NN}-{sha256[:32]}{ext}` — ADR-0006 **D2**
-
-    ใช้ **แฮชของเนื้อไฟล์** เป็น `asset_id` แทนค่าสุ่ม เพื่อให้ไฟล์เดิมได้ key เดิมเสมอ
-    ⇒ อัปโหลดซ้ำไม่สร้าง object ใหม่ และ `uq_poster_images_storage_key` เป็นตาข่าย
-    ชั้นสุดท้ายที่ระดับ DB
-    """
-    return f"posters/public/{poster_id}/{sort_order:02d}-{digest[:32]}{suffix}"
+def _same_row(existing: ExistingImage, entry: ManifestEntry) -> bool:
+    return (
+        existing.kind == entry.kind
+        and existing.sort_order == entry.sort_order
+        and existing.is_primary == entry.is_primary
+        and existing.width_px == entry.width_px
+        and existing.height_px == entry.height_px
+    )
 
 
-def plan_folder(
-    poster_id: uuid.UUID,
-    files: list[tuple[Path, str]],
-    state: PosterPhotoState,
-) -> list[PlannedPhoto]:
-    """🔴 pure — วางแผนของใบเดียว · `files` = [(path, sha256), ...] อ่านมาแล้ว
-
-    เขียนแบบนี้เพื่อให้เทสป้อนสถานะที่ *ละเมิด* เข้ามาได้โดยไม่ต้องมีทั้ง DB และไฟล์จริง
-    (บทเรียนเดียวกับ `test_status_writer_invariant.py`)
-    """
+def plan_poster(
+    poster_id: uuid.UUID, entries: list[ManifestEntry], state: PosterState
+) -> PosterPlan:
+    """🔴 pure — ลบ/เพิ่ม/คง ของใบเดียว"""
     if not state.exists:
         raise PrecheckError(
-            f"`{poster_id}` — ไม่มีใบนี้ในตาราง posters\n"
-            "  ชื่อโฟลเดอร์ต้องเป็น poster_uuid ของใบที่มีอยู่จริง "
-            "(เส้นนี้เพิ่มรูปให้ใบที่มีอยู่ ไม่ได้สร้างใบใหม่)"
+            f"`{poster_id}` — ไม่มีใบนี้ในตาราง posters (เส้นนี้ไม่สร้างใบ)"
         )
-
-    parsed = []
-    for path, digest in files:
-        kind, seq = parse_kind(path.name)
-        parsed.append((kind, seq, path, digest))
-
-    # ── ด่าน front-required ฝั่งเครื่องมือ (ADR-0026 D8 ชั้นที่ 3) ──────────
-    # ปฏิเสธ**ทั้งโฟลเดอร์** ถ้าใบนี้จะยังไม่มีรูปหน้าใบหลังรอบนี้
-    has_front_after = any(k == "FRONT" for k, _, _, _ in parsed) or bool(
-        state.max_in_band.get("FRONT") is not None
+    wanted = {e.storage_key: e for e in entries}
+    have = {i.storage_key: i for i in state.images}
+    remove: list[ExistingImage] = []
+    add: list[ManifestEntry] = []
+    keep: list[str] = []
+    for key, image in have.items():
+        if key not in wanted:
+            remove.append(image)
+        elif _same_row(image, wanted[key]):
+            keep.append(key)
+        else:
+            remove.append(image)
+            add.append(wanted[key])
+    add.extend(entry for key, entry in wanted.items() if key not in have)
+    before = {kind: 0 for kind in BANDS}
+    for image in state.images:
+        before[image.kind] = before.get(image.kind, 0) + 1
+    after = {kind: 0 for kind in BANDS}
+    for entry in entries:
+        after[entry.kind] += 1
+    return PosterPlan(
+        poster_id=poster_id,
+        title=state.title,
+        status=state.status,
+        on_shop=state.on_shop,
+        has_active_reservation=state.has_active_reservation,
+        has_live_order=state.has_live_order,
+        remove=tuple(sorted(remove, key=lambda r: r.storage_key)),
+        add=tuple(sorted(add, key=lambda a: a.storage_key)),
+        keep=tuple(sorted(keep)),
+        before=tuple(sorted(before.items())),
+        after=tuple(sorted(after.items())),
     )
-    if not has_front_after:
-        raise PrecheckError(
-            f"`{poster_id}` — โฟลเดอร์นี้ไม่มีไฟล์ `front*` และใบนี้ยังไม่มีรูป FRONT ใน DB\n"
-            "  ขัด BR-06 (ADR-0026 D8) — หน้า Home ใช้รูป FRONT เท่านั้น ใบที่มีแต่รูป\n"
-            "  ตำหนิหรือด้านหลังจะขึ้นร้านแบบไม่มีรูปให้แสดง\n"
-            "  🔴 ปฏิเสธทั้งโฟลเดอร์ ไม่ใช่นำเข้าเฉพาะที่มี — เพื่อไม่ให้ครึ่งหนึ่งของงาน\n"
-            "  ลงไปแล้วอีกครึ่งค้าง"
-        )
-
-    plans: list[PlannedPhoto] = []
-    next_in_band = dict(state.max_in_band)
-    primary_taken = state.has_primary
-    seen_hashes = set(state.known_hashes)
-
-    # เรียงตาม (แถบ, ลำดับในชื่อไฟล์, ชื่อไฟล์) — ชื่อไฟล์เป็นตัวตัดสินสุดท้ายเพื่อให้
-    # ผลคงที่ทุกรอบ ไม่ขึ้นกับลำดับที่ระบบไฟล์คืนมา
-    for kind, seq, path, digest in sorted(
-        parsed, key=lambda r: (BANDS[r[0]], r[1], r[2].name)
-    ):
-        if digest in seen_hashes:
-            plans.append(
-                PlannedPhoto(
-                    poster_id=poster_id,
-                    path=path,
-                    kind=kind,
-                    sort_order=-1,
-                    storage_key="",
-                    sha256=digest,
-                    is_primary=False,
-                    action=PhotoAction.SKIP_ALREADY,
-                )
-            )
-            continue
-        seen_hashes.add(digest)
-
-        band_start = BANDS[kind]
-        current = next_in_band.get(kind)
-        sort_order = band_start if current is None else current + 1
-        if sort_order >= band_start + BAND_SIZE:
-            raise PrecheckError(
-                f"`{poster_id}` — รูป {kind} ล้นแถบ ({band_start}–"
-                f"{band_start + BAND_SIZE - 1})\n"
-                f"  ใบนี้จะมีรูป {kind} เกิน {BAND_SIZE} รูป ซึ่งเกินเพดานที่ ADR-0026 D5\n"
-                "  ยอมรับไว้ · ล้นแถบแล้วลำดับกลุ่มจะพัง (รูปกลุ่มถัดไปถูกแซง)"
-            )
-        next_in_band[kind] = sort_order
-
-        # รูป FRONT ตัวแรกของใบที่ยังไม่มีรูปนำ → ตั้งเป็น primary
-        # (ck_poster_images_primary_is_front บังคับอยู่แล้วว่า primary ต้องเป็น FRONT)
-        is_primary = kind == "FRONT" and not primary_taken
-        if is_primary:
-            primary_taken = True
-
-        plans.append(
-            PlannedPhoto(
-                poster_id=poster_id,
-                path=path,
-                kind=kind,
-                sort_order=sort_order,
-                storage_key=build_storage_key(
-                    poster_id, sort_order, digest, path.suffix
-                ),
-                sha256=digest,
-                is_primary=is_primary,
-                action=PhotoAction.UPLOAD,
-            )
-        )
-    return plans
 
 
-def read_folders(root: Path) -> dict[uuid.UUID, list[Path]]:
-    """อ่านโครงโฟลเดอร์ → {poster_uuid: [ไฟล์...]} · ตรวจชื่อโฟลเดอร์ที่ไม่ใช่ uuid"""
-    if not root.is_dir():
-        raise PrecheckError(f"ไม่พบโฟลเดอร์ {root}")
-    folders: dict[uuid.UUID, list[Path]] = {}
-    for child in sorted(root.iterdir()):
-        if child.name.startswith(".") or not child.is_dir():
-            continue
-        try:
-            poster_id = uuid.UUID(child.name)
-        except ValueError as exc:
-            raise PrecheckError(
-                f"`{child.name}` — ชื่อโฟลเดอร์ไม่ใช่ UUID\n"
-                "  หนึ่งโฟลเดอร์ = หนึ่งใบ และชื่อต้องเป็น poster_uuid ของใบนั้น"
-            ) from exc
-        files = [
-            f
-            for f in sorted(child.iterdir())
-            if f.is_file() and not f.name.startswith(".")
-        ]
-        if not files:
-            raise PrecheckError(f"`{child.name}` — โฟลเดอร์ว่าง")
-        folders[poster_id] = files
-    if not folders:
-        raise PrecheckError(f"ไม่มีโฟลเดอร์ของใบไหนเลยใน {root}")
-    return folders
+def plan_all(
+    by_poster: dict[uuid.UUID, list[ManifestEntry]],
+    states: dict[uuid.UUID, PosterState],
+) -> list[PosterPlan]:
+    return [
+        plan_poster(poster_id, by_poster[poster_id], states[poster_id])
+        for poster_id in sorted(by_poster, key=str)
+    ]
 
 
-def sha256_of(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def strip_exif(raw: bytes) -> tuple[bytes, int, int]:
-    """ล้าง EXIF + ยืนยันว่าเป็นรูปจริง → (bytes สะอาด, กว้าง, สูง)
-
-    🔴 **ไม่มีโหมดข้ามการล้าง** — รูปจากมือถือมี GPS ของบ้านคนขายติดมาด้วย
-    · Pillow raise ถ้าไฟล์ไม่ใช่รูป ⇒ ทำหน้าที่ตรวจ magic byte ไปในตัว
-      (ไม่เชื่อนามสกุลไฟล์)
+def assert_nobody_holds_these_posters(plans: list[PosterPlan]) -> None:
+    """A10-D5 — ปฏิเสธ**ทั้งไฟล์**ถ้าใบใดไม่ใช่ `available` · มี reservation `active` (ไม่ว่าหมดเวลา
+    แล้วหรือยัง) · มีออร์เดอร์ที่ยังไม่จบ · อ่านอย่างเดียว ไม่พลิกสถานะของใคร (กติกา: skill `stock-integrity`)
     """
-    try:
-        from PIL import Image
-    except ModuleNotFoundError as exc:  # pragma: no cover — ขึ้นกับเครื่อง
+    from app.models.enums import PosterStatus
+
+    offenders: list[str] = []
+    for plan in plans:
+        reasons: list[str] = []
+        if plan.status is not PosterStatus.available:
+            reasons.append(f"status = {getattr(plan.status, 'value', plan.status)}")
+        if plan.has_active_reservation:
+            reasons.append("มี reservation active")
+        if plan.has_live_order:
+            reasons.append("มีออร์เดอร์ที่ยังไม่จบ")
+        if reasons:
+            offenders.append(f"{plan.poster_id}: " + " · ".join(reasons))
+    if offenders:
         raise PrecheckError(
-            "ไม่มี Pillow — ติดตั้งก่อน: ./venv/bin/pip install -r requirements-dev.txt\n"
-            "  🔴 ไม่มีโหมดอัปโหลดโดยไม่ล้าง EXIF (รูปมือถือมี GPS ติดมาด้วย)"
-        ) from exc
-    import io
-
-    Image.open(io.BytesIO(raw)).verify()
-    image = Image.open(io.BytesIO(raw))
-    width, height = image.size
-    fmt = (image.format or "JPEG").upper()
-    if image.mode in ("RGBA", "P") and fmt == "JPEG":
-        image = image.convert("RGB")
-    buffer = io.BytesIO()
-    # Pillow ไม่ copy EXIF ให้ตอน save (ต้องส่ง exif= เองถึงจะติด) — re-encode เฉย ๆ
-    # จึงได้ไฟล์สะอาด
-    if fmt == "JPEG":
-        image.save(buffer, format="JPEG", quality=95, optimize=True)
-    elif fmt == "PNG":
-        image.save(buffer, format="PNG", optimize=True)
-    else:
-        image.save(buffer, format=fmt)
-    return buffer.getvalue(), width, height
-
-
-def r2_client():  # pragma: no cover — ต้องมี credential จริง
-    """client ของ R2 · **ต้องมี env ครบ 4 ตัว ไม่งั้นหยุด** ไม่ใช่เดาค่า"""
-    try:
-        import boto3
-        from botocore.client import Config
-    except ModuleNotFoundError as exc:
-        raise PrecheckError(
-            "ไม่มี boto3 — ติดตั้งก่อน: ./venv/bin/pip install -r requirements-dev.txt"
-        ) from exc
-
-    required = (
-        "R2_ENDPOINT_URL",
-        "R2_ACCESS_KEY_ID",
-        "R2_SECRET_ACCESS_KEY",
-        "R2_BUCKET",
-    )
-    missing = [name for name in required if not os.environ.get(name)]
-    if missing:
-        raise PrecheckError(
-            f"ต้องตั้ง env ก่อน --commit: {', '.join(missing)}\n"
-            "  🔴 ค่าพวกนี้ไม่อยู่ใน .env ของ repo โดยตั้งใจ (เป็น credential ของ bucket)"
+            "เปลี่ยนรูปไม่ได้ — มีใบที่ไม่ได้อยู่ในสภาพที่ไม่มีใครถือของ ปฏิเสธทั้งไฟล์ "
+            "ไม่เขียนอะไรเลยแม้ใบอื่นจะถูกต้อง (ADR-0015 A10-D5):\n  "
+            + "\n  ".join(offenders)
+            + "\n\nรอให้จอง/ออร์เดอร์จบก่อน แล้ว dry-run ใหม่ — เส้นนี้ไม่พลิกสถานะของใคร"
         )
-    return boto3.client(
-        "s3",
-        endpoint_url=os.environ["R2_ENDPOINT_URL"],
-        aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
-        aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
-        region_name="auto",
-        config=Config(signature_version="s3v4"),
-    )
 
 
-def _report(
-    plans_by_poster: dict[uuid.UUID, list[PlannedPhoto]],
-    target_label: str,
-    committed: bool,
-    checked_images: bool,
-) -> None:
-    flat = [p for plans in plans_by_poster.values() for p in plans]
-    upload = [p for p in flat if p.action is PhotoAction.UPLOAD]
-    skipped = [p for p in flat if p.action is PhotoAction.SKIP_ALREADY]
+def verify_objects(entries: list[ManifestEntry]) -> None:
+    """A10-D2 — GET ทุก key ทาง `MEDIA_BASE_URL` ของ target แล้วเทียบ sha256 กับใบรายการ
 
-    print("=" * 72)
-    print("เส้นที่ 8 — นำเข้ารูปจากโฟลเดอร์ (ADR-0026 D10 · INF-27)")
-    print(
-        f"target       : {target_label}  (mode={'COMMIT' if committed else 'DRY-RUN'})"
-    )
-    print(f"ใบที่มีรูป    : {len(plans_by_poster)}")
-    print(f"จะนำเข้า      : {len(upload)} รูป")
-    for kind in ("FRONT", "BACK", "DEFECT"):
-        count = sum(1 for p in upload if p.kind == kind)
-        if count:
-            orders = sorted(p.sort_order for p in upload if p.kind == kind)
-            print(f"  {kind:<7}: {count} รูป · sort_order {orders}")
-    if skipped:
-        print(f"ข้าม (มีอยู่แล้ว): {len(skipped)} รูป — แฮชเดิมอยู่ในใบนั้นแล้ว")
-        for p in skipped:
-            print(f"  · {p.poster_id} / {p.path.name}")
-    primaries = [p for p in upload if p.is_primary]
-    if primaries:
-        print(f"ตั้งเป็นรูปนำ  : {len(primaries)} ใบ (ใบที่ยังไม่มี is_primary)")
+    ทั้ง dry-run และ commit · **ก่อนล็อก/ก่อนเขียนอะไรทั้งสิ้น** · รวบความผิดทั้งหมดแล้ว raise
+    ครั้งเดียว (หาย/sha ไม่ตรง/ขนาดผิด) ⇒ ไม่เขียนสักแถว · อัปผิด bucket = หาไม่เจอที่นี่
+    """
+    import hashlib
 
-    if not checked_images:
-        print(
-            "\n⚠️  **ยังไม่ได้ตรวจว่าไฟล์เป็นรูปจริงและยังไม่ได้ล้าง EXIF** — dry-run รอบนี้\n"
-            "    ไม่มี Pillow จึงวางแผนจากชื่อไฟล์กับแฮชเท่านั้น · `--commit` จะไม่ยอมรัน\n"
-            "    ถ้าไม่มีไลบรารีครบ (ไม่มีโหมดอัปโหลดโดยไม่ล้าง EXIF)"
+    from app.core.media import build_media_url
+
+    problems: list[str] = []
+    for entry in entries:
+        try:
+            body = fetch(build_media_url(entry.storage_key), limit=entry.size_bytes)
+        except PrecheckError as exc:
+            problems.append(f"{entry.storage_key}: {exc}")
+            continue
+        if hashlib.sha256(body).hexdigest() != entry.sha256:
+            problems.append(f"{entry.storage_key}: sha256 ไม่ตรงกับใบรายการ")
+        elif len(body) != entry.size_bytes:
+            problems.append(f"{entry.storage_key}: ขนาดไม่ตรงกับใบรายการ")
+    if problems:
+        raise PrecheckError(
+            "object ใน bucket ของ target นี้ไม่ตรงกับใบรายการ — ไม่เขียนอะไรเลย "
+            "(อัปผิด bucket / อัปไม่ครบ / ไฟล์ถูกเปลี่ยน):\n  " + "\n  ".join(problems)
         )
-    if not committed:
-        print("\nDRY-RUN — ยังไม่อัปโหลดและยังไม่เขียน DB · ใส่ --commit เมื่อพร้อม")
-    print("=" * 72)
 
 
-async def _load_states(
+async def load_states(
     session: Any, poster_ids: list[uuid.UUID]
-) -> dict[uuid.UUID, PosterPhotoState]:
+) -> dict[uuid.UUID, PosterState]:
+    from types import SimpleNamespace
+
     from sqlalchemy import select
 
     from app.models.poster import Poster, PosterImage
+    from app.repositories import order_repository, reservation_repository
+    from app.services.poster_service import is_published
 
-    rows = (
-        await session.execute(select(Poster.id).where(Poster.id.in_(poster_ids)))
-    ).all()
-    existing = {r[0] for r in rows}
-
+    posters = {
+        row.id: row
+        for row in (
+            await session.execute(
+                select(
+                    Poster.id, Poster.title, Poster.status, Poster.published_at
+                ).where(Poster.id.in_(poster_ids))
+            )
+        ).all()
+    }
     images = (
         await session.execute(
             select(
+                PosterImage.id,
                 PosterImage.poster_id,
+                PosterImage.storage_key,
                 PosterImage.kind,
                 PosterImage.sort_order,
                 PosterImage.is_primary,
-                PosterImage.storage_key,
+                PosterImage.width_px,
+                PosterImage.height_px,
             ).where(PosterImage.poster_id.in_(poster_ids))
         )
     ).all()
-
-    states: dict[uuid.UUID, PosterPhotoState] = {}
+    states: dict[uuid.UUID, PosterState] = {}
     for poster_id in poster_ids:
-        mine = [row for row in images if row[0] == poster_id]
-        max_in_band: dict[str, int] = {}
-        for _, kind, sort_order, _, _ in mine:
-            name = kind.value if hasattr(kind, "value") else str(kind)
-            max_in_band[name] = max(max_in_band.get(name, sort_order), sort_order)
-        # แฮชอยู่ในชื่อไฟล์ของ key: `…/NN-<sha256[:32]>.<ext>`
-        hashes = {
-            Path(row[4]).stem.split("-", 1)[1]
-            for row in mine
-            if "-" in Path(row[4]).stem
-        }
-        states[poster_id] = PosterPhotoState(
-            exists=poster_id in existing,
-            has_primary=any(row[3] for row in mine),
-            max_in_band=max_in_band,
-            known_hashes=frozenset(hashes),
+        row = posters.get(poster_id)
+        if row is None:
+            states[poster_id] = PosterState(False, "", None, False, False, False, ())
+            continue
+        mine = tuple(
+            sorted(
+                (
+                    ExistingImage(
+                        id=i.id,
+                        storage_key=i.storage_key,
+                        kind=getattr(i.kind, "value", str(i.kind)),
+                        sort_order=i.sort_order,
+                        is_primary=i.is_primary,
+                        width_px=i.width_px,
+                        height_px=i.height_px,
+                    )
+                    for i in images
+                    if i.poster_id == poster_id
+                ),
+                key=lambda image: image.storage_key,
+            )
+        )
+        states[poster_id] = PosterState(
+            exists=True,
+            title=row.title,
+            status=row.status,
+            on_shop=is_published(
+                SimpleNamespace(published_at=row.published_at, status=row.status)  # type: ignore[arg-type]
+            ),
+            has_active_reservation=bool(
+                await reservation_repository.get_active_reservation(session, poster_id)
+            ),
+            has_live_order=bool(
+                await order_repository.get_live_for_poster(session, poster_id)
+            ),
+            images=mine,
         )
     return states
 
 
-async def run(args: argparse.Namespace, target_label: str, *, now: datetime) -> int:
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+def _plan_digest_input(plans: list[PosterPlan]) -> str:
+    """A10-D4 — แผนผูกทุกแถวที่จะลบ (id + key) · เพิ่ม (ค่าทุกคอลัมน์ที่เขียน) · คง · และสถานะ
 
+    ไม่ผูก `title` (ไม่ใช่สิ่งที่เขียน) · เรียงตาม id ⇒ ลำดับใบรายการไม่มีผล
+    """
+    parts = []
+    for plan in sorted(plans, key=lambda p: str(p.poster_id)):
+        parts.append(
+            (
+                str(plan.poster_id),
+                getattr(plan.status, "value", str(plan.status)),
+                plan.on_shop,
+                plan.has_active_reservation,
+                plan.has_live_order,
+                tuple(sorted((str(r.id), r.storage_key) for r in plan.remove)),
+                tuple(
+                    sorted(
+                        (
+                            a.storage_key,
+                            a.kind,
+                            a.sort_order,
+                            a.is_primary,
+                            a.width_px,
+                            a.height_px,
+                        )
+                        for a in plan.add
+                    )
+                ),
+                plan.keep,
+            )
+        )
+    return repr(parts)
+
+
+def _report(plans: list[PosterPlan], target_label: str, *, committed: bool) -> None:
+    print("=" * 72)
+    print("เส้นที่ 8 ขั้นเขียนแถว — โฟลเดอร์ = รูปทั้งหมดของใบ (ADR-0015 A10)")
+    print(
+        f"target       : {target_label}  (mode={'COMMIT' if committed else 'DRY-RUN'})"
+    )
+    for plan in plans:
+        before, after = dict(plan.before), dict(plan.after)
+        kept = set(plan.keep)
+        shop = "อยู่บนร้าน" if plan.on_shop else "ไม่อยู่บนร้าน"
+        print(
+            f"\n{plan.poster_id}  {plan.title}\n"
+            f"  status={getattr(plan.status, 'value', plan.status)} · {shop}"
+        )
+        print(
+            "  รูปก่อน→หลัง : "
+            + " · ".join(f"{k} {before.get(k, 0)}→{after.get(k, 0)}" for k in BANDS)
+        )
+        if not plan.changes:
+            print("  ไม่มีอะไรเปลี่ยน (รันซ้ำ)")
+        for image in plan.remove:
+            tag = "แทนที่(ลบ)" if image.storage_key in plan.replaced else "ลบ"
+            print(
+                f"  - {tag:<10} {image.kind:<6} {image.sort_order:>3} {image.storage_key}"
+            )
+        for entry in plan.add:
+            tag = "แทนที่(เพิ่ม)" if entry.storage_key in plan.replaced else "เพิ่ม"
+            print(
+                f"  + {tag:<13} {entry.kind:<6} {entry.sort_order:>3} {entry.storage_key}"
+            )
+        print(f"  = คงเดิม {len(kept)} รูป")
+    total_remove = sum(len(p.remove) for p in plans)
+    total_add = sum(len(p.add) for p in plans)
+    print(f"\nรวม {len(plans)} ใบ · ลบ {total_remove} แถว · เพิ่ม {total_add} แถว")
+    print("🔴 ไม่ลบ object ใน bucket — แถวที่ลบหายจากใบแต่ไฟล์ยังอยู่")
+    if not committed:
+        print("\nDRY-RUN — ยังไม่เขียน DB · ใส่ --commit เมื่อพร้อม")
+    print("=" * 72)
+
+
+class PlanChangedUnderLock(PrecheckError):
+    """แผนที่คำนวณใหม่ใต้ล็อกไม่เท่าแผนที่ผ่านด่านมา (A10-D5) — DB ขยับระหว่างรอคน · ไม่เขียนอะไร"""
+
+
+async def _lock_and_recheck(
+    session: Any,
+    plans: list[PosterPlan],
+    by_poster: dict[uuid.UUID, list[ManifestEntry]],
+) -> None:
+    """A10-D5 — ล็อก `posters` ทุกใบในใบรายการ **เรียงตาม id** (ลำดับเดียวทั้งระบบ) แล้วอ่านสถานะ
+    และคำนวณแผนซ้ำ ต้องเท่าเดิมทุกตัวอักษร · สถานะอยู่ในแผนจึงไม่มีด่านสถานะแยกอีกชั้น
+    """
+    from app.repositories import poster_repository
+
+    ids = sorted(by_poster, key=str)
+    for poster_id in ids:
+        if await poster_repository.get_for_update(session, poster_id) is None:
+            raise PlanChangedUnderLock(
+                f"ใบ {poster_id} หายไประหว่างรอ — ไม่เขียนอะไร รัน dry-run ใหม่"
+            )
+    fresh = plan_all(by_poster, await load_states(session, ids))
+    if fresh != plans:
+        changed = [
+            str(old.poster_id)
+            for old, new in zip(plans, fresh, strict=True)
+            if old != new
+        ]
+        raise PlanChangedUnderLock(
+            "สถานะหรือรูปใน DB ขยับหลังผ่านด่านและก่อนเขียน — แผนที่คำนวณใหม่ใต้ล็อกไม่ตรงกับ"
+            "แผนที่ผ่านด่านมา ไม่เขียนอะไรเลย (ADR-0015 A10-D5) · รัน dry-run ใหม่:\n  "
+            + "\n  ".join(changed)
+        )
+
+
+def _removed_keys(plans: list[PosterPlan]) -> dict[str, list[str]]:
+    """A10-D6 — key ที่ถูกถอดต่อใบ (เฉพาะใบที่มีถอด) — ใส่ที่ระดับ record ของ lane ไม่เพิ่มคีย์ใน
+    `audit_record()` (A5-D3 · ทรง A8-D6)"""
+    return {
+        str(p.poster_id): [r.storage_key for r in p.remove] for p in plans if p.remove
+    }
+
+
+async def run(args: argparse.Namespace, target_label: str, *, now: datetime) -> int:
+    from sqlalchemy import delete
+
+    from app.core.database import async_session_maker
     from app.models.enums import PosterImageKind
     from app.models.poster import PosterImage
     from scripts import _production_gate
+    from scripts._audit import AuditWriteFailed, append_audit_line
 
-    folders = read_folders(args.dir)
-    digests = {
-        poster_id: [(path, sha256_of(path)) for path in files]
-        for poster_id, files in folders.items()
-    }
-
-    engine = create_async_engine(os.environ["DATABASE_URL"])
-    maker = async_sessionmaker(engine, expire_on_commit=False)
-    uploaded_keys: list[str] = []
     try:
-        async with maker() as session:
-            if getattr(args, "target", "dev") == "production":
-                # A3-D4 — เส้นนี้ยังไม่อยู่ใน PRODUCTION_LANES · ปฏิเสธที่นี่ที่เดียว
-                await _production_gate.production_gate(
-                    session, args, lane="photo", plans_digest="", now=now
-                )
-            states = await _load_states(session, list(folders))
-            plans_by_poster = {
-                poster_id: plan_folder(poster_id, files, states[poster_id])
-                for poster_id, files in digests.items()
-            }
+        manifest_bytes = args.manifest.read_bytes()
+    except OSError as exc:
+        raise PrecheckError(f"อ่านใบรายการไม่ได้ ({type(exc).__name__})") from None
+    entries = parse_manifest(manifest_bytes)
+    by_poster: dict[uuid.UUID, list[ManifestEntry]] = {}
+    for entry in entries:
+        by_poster.setdefault(entry.poster_id, []).append(entry)
 
-            checked = True
-            if not args.commit:
-                try:
-                    strip_exif(next(iter(folders.values()))[0].read_bytes())
-                except PrecheckError:
-                    checked = False
-                _report(plans_by_poster, target_label, False, checked)
-                return 0
+    # A10-D2 — object ต้องมีจริงก่อนอ่าน DB/ล็อกอะไรทั้งสิ้น (ทั้ง dry-run และ commit)
+    verify_objects(entries)
 
-            client = r2_client()
-            bucket = os.environ["R2_BUCKET"]
-            for plan in [p for ps in plans_by_poster.values() for p in ps]:
-                if plan.action is not PhotoAction.UPLOAD:
-                    continue
-                clean, width, height = strip_exif(plan.path.read_bytes())
-                client.put_object(
-                    Bucket=bucket,
-                    Key=plan.storage_key,
-                    Body=clean,
-                    ContentType=(
-                        "image/png" if plan.path.suffix == ".png" else "image/jpeg"
-                    ),
-                    CacheControl="public, max-age=31536000, immutable",
-                )
-                uploaded_keys.append(plan.storage_key)
-                session.add(
-                    PosterImage(
-                        poster_id=plan.poster_id,
-                        storage_key=plan.storage_key,
-                        kind=PosterImageKind(plan.kind),
-                        sort_order=plan.sort_order,
-                        is_primary=plan.is_primary,
-                        width_px=width,
-                        height_px=height,
-                    )
-                )
-            await session.commit()
-            _report(plans_by_poster, target_label, True, True)
-            return 0
-    except Exception:
-        if uploaded_keys:
-            print(
-                "\n🔴 อัปโหลดขึ้น R2 ไปแล้วแต่เขียน DB ไม่สำเร็จ — **object กำพร้าที่ต้องตามลบ**:",
-                file=sys.stderr,
+    async with async_session_maker() as session:
+        ids = sorted(by_poster, key=str)
+        plans = plan_all(by_poster, await load_states(session, ids))
+        assert_nobody_holds_these_posters(plans)
+
+        digest = _production_gate.plan_digest(manifest_bytes, _plan_digest_input(plans))
+        gate_result = None
+        is_production = getattr(args, "target", "dev") == "production"
+        if is_production:
+            gate_result = await _production_gate.production_gate(
+                session, args, lane=LANE, plans_digest=digest, now=now
             )
-            for key in uploaded_keys:
-                print(f"  {key}", file=sys.stderr)
-        raise
-    finally:
-        await engine.dispose()
+        # 🔴 พิมพ์ plan-hash **หลัง** ผ่านด่านเสมอ (production ไม่ให้เห็น hash ถ้าด่านไม่ผ่าน)
+        print(f"\nplan-hash (ใช้กับ --plan-hash ตอน --commit): {digest}")
+
+        _report(plans, target_label, committed=args.commit)
+        if not args.commit:
+            return 0
+
+        audit_path: Path | None = None
+        audit_kwargs: dict[str, Any] = {}
+        if is_production:
+            audit_path = Path(args.audit_log)
+            audit_kwargs = dict(
+                lane=LANE,
+                target=args.target,
+                file_name=args.manifest.name,
+                file_sha256=_sha256(manifest_bytes),
+                plan_hash=digest,
+                rows_planned=sum(p.changes for p in plans),
+                actor_user_id=gate_result.actor_user_id,
+                reviewed_at=now,
+                ran_at=now,
+                backup_ref=args.backup_ref,
+                image_tag=gate_result.image_tag,
+            )
+            try:
+                intent = _production_gate.audit_record(
+                    phase="intent", rows_written=0, **audit_kwargs
+                )
+                intent["removed_keys"] = _removed_keys(plans)
+                append_audit_line(audit_path, intent)
+            except AuditWriteFailed as exc:
+                print(
+                    f"เขียน audit ไม่สำเร็จ ({exc}) — ไม่เขียนอะไรลง DB",
+                    file=sys.stderr,
+                )
+                return 1
+
+        written = 0
+        try:
+            await _lock_and_recheck(session, plans, by_poster)
+            # ลบก่อนเพิ่ม (A10-D3) — `uq_poster_images_primary` ไม่ deferrable
+            remove_ids = [image.id for p in plans for image in p.remove]
+            if remove_ids:
+                await session.execute(
+                    delete(PosterImage).where(PosterImage.id.in_(remove_ids))
+                )
+                await session.flush()
+            for plan in plans:
+                for entry in plan.add:
+                    session.add(
+                        PosterImage(
+                            poster_id=entry.poster_id,
+                            storage_key=entry.storage_key,
+                            kind=PosterImageKind(entry.kind),
+                            sort_order=entry.sort_order,
+                            is_primary=entry.is_primary,
+                            width_px=entry.width_px,
+                            height_px=entry.height_px,
+                        )
+                    )
+            await session.flush()
+            written = len(remove_ids) + sum(len(p.add) for p in plans)
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            if audit_path is not None:
+                try:
+                    append_audit_line(
+                        audit_path,
+                        _production_gate.audit_record(
+                            phase="failed",
+                            rows_written=0,
+                            error=type(exc).__name__,
+                            **audit_kwargs,
+                        ),
+                    )
+                except AuditWriteFailed:
+                    pass
+            raise
+
+        if audit_path is not None:
+            committed = _production_gate.audit_record(
+                phase="committed", rows_written=written, **audit_kwargs
+            )
+            committed["removed_keys"] = _removed_keys(plans)
+            try:
+                append_audit_line(audit_path, committed)
+            except AuditWriteFailed as exc:
+                print(
+                    f"🔴 เขียน DB สำเร็จแล้วแต่เขียน audit committed ไม่สำเร็จ ({exc}) — "
+                    "ห้ามรันซ้ำ · เก็บรายการ key ที่ถอดจากจอรอบ dry-run ไว้",
+                    file=sys.stderr,
+                )
+                return 1
+    print(f"\nเขียนแล้ว {written} แถว (ลบ+เพิ่ม) ใน {len(plans)} ใบ")
+    return 0
+
+
+def _sha256(raw: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(raw).hexdigest()
 
 
 def main() -> int:
@@ -538,35 +576,57 @@ def main() -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument(
-        "--commit",
-        action="store_true",
-        help="อัปโหลดขึ้น R2 และเขียน DB จริง (ไม่ใส่ = dry-run วางแผนอย่างเดียว)",
+        "--manifest",
+        type=Path,
+        required=True,
+        help="ใบรายการจาก photo_upload.py — ไม่มี default · production ต้องอยู่ใต้โฟลเดอร์ที่ "
+        "mount เข้าคอนเทนเนอร์ (README §เส้นที่ 8)",
     )
     parser.add_argument(
-        "--dir",
-        type=Path,
-        default=DEFAULT_PHOTO_DIR,
-        help=f"โฟลเดอร์รูป (default: {DEFAULT_PHOTO_DIR})",
+        "--commit",
+        action="store_true",
+        help="เขียน database จริง (ไม่ใส่ = dry-run วางแผนอย่างเดียว · GET ตรวจ object ทั้งสองโหมด)",
     )
     parser.add_argument(
         "--target",
         choices=TARGETS,
         default="dev",
-        help="ปลายทาง — dev/sit เหมือนเดิม · production ยังไม่เปิดสำหรับเส้นนี้ "
-        "(ADR-0015 A3-D4 — BL-153 งานถัดไป) · sit ต้องรันข้างในคอนเทนเนอร์ sit และ "
-        f"DATABASE_URL ต้องตรงกับ {SIT_ENV_FILE} เป๊ะ",
+        help="ปลายทาง — sit ต้องรันข้างในคอนเทนเนอร์ sit และ DATABASE_URL ต้องตรงกับ "
+        f"{SIT_ENV_FILE} เป๊ะ · production เปิดแล้ว (ADR-0015 A10-D1) ต้องรันในคอนเทนเนอร์ "
+        "production และผ่านด่าน 8 ข้อ (--actor · TOTP · --plan-hash · --audit-log · --backup-ref)",
+    )
+    parser.add_argument(
+        "--actor",
+        default=None,
+        metavar="<อีเมลแอดมิน google-only>",
+        help="บังคับเมื่อ --target production (A3-D3 ①)",
+    )
+    parser.add_argument(
+        "--plan-hash",
+        default=None,
+        metavar="<sha256>",
+        help="บังคับตอน --commit บน production (A3-D3 ④)",
+    )
+    parser.add_argument(
+        "--audit-log",
+        default=None,
+        metavar="<path ใต้ OPS_AUDIT_DIR>",
+        help="บังคับเมื่อ --target production (A3-D3 ⑥)",
+    )
+    parser.add_argument(
+        "--backup-ref",
+        default=None,
+        metavar="<path ใต้ OPS_BACKUP_DIR>",
+        help="บังคับตอน --commit บน production (A3-D3 ⑦) — ต้องครอบตาราง poster_images",
     )
     args = parser.parse_args()
     now = datetime.now(timezone.utc)
 
-    # 🔴 เส้นนี้ **ไม่มี --reviewed-by/--reviewed-at โดยตั้งใจ** — ต่างจากหกเส้นที่มี
-    # เพราะ `poster_images` ไม่มีคอลัมน์ provenance ให้เขียน (ADR-0006 D2 ตั้งใจให้
-    # ตารางนี้เก็บแค่ที่อยู่ของ object) · flag ที่ไม่มีปลายทางให้เขียนคือ flag ที่หลอก
-    # คนกรอกว่ามีใครบันทึกไว้ · ร่องรอยของรูปคือ storage_key + created_at
+    if args.target == "production" and not args.actor:
+        parser.error("--target production ต้องระบุ --actor ด้วย (A3-D3 ①)")
 
-    # ‹INF-39 · code-critic M-1› `_load_env()` โยน `PrecheckError` ได้แล้วตั้งแต่ A2-D1
-    # (ไฟล์อ้างตัวแปรที่ขยายไม่ได้) — ถ้าไม่ครอบ กรณีที่ **A2-D4 สั่งให้แยกเป็นข้อ (2)**
-    # จะถึงผู้รันเป็น traceback ดิบแทนข้อความ precheck
+    # ‹INF-39 · code-critic M-1› `_load_env()` โยน `PrecheckError` ได้ (A2-D1) — ไม่ครอบ =
+    # traceback ดิบแทนข้อความ precheck
     try:
         _load_env(args.target)
     except PrecheckError as exc:
@@ -599,9 +659,8 @@ def main() -> int:
         print(f"ต่อ database ไม่ได้ (target={args.target}): {exc}", file=sys.stderr)
         return 1
     except (PostgresError, SQLAlchemyError) as exc:
-        # ‹INF-51 · มติ 2 GATE 1› ดู manual_entry.py — ทรงเดียวกัน: error ต่อ DB ตอน
-        # connect ล้มเหลวมีโอกาสฝัง username/connection string ตรง ๆ พิมพ์แค่ชื่อ
-        # exception เท่านั้น
+        # ‹INF-51 · มติ 2 GATE 1› ดู manual_entry.py — พิมพ์แค่ชื่อ exception เพราะ error
+        # ตอน connect อาจฝัง username/connection string
         print(
             f"ต่อ database ไม่ได้ (target={args.target}): {type(exc).__name__}",
             file=sys.stderr,
