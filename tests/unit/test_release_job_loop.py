@@ -12,6 +12,7 @@ import logging
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -106,6 +107,31 @@ async def test_the_clock_is_read_once_per_round_and_passed_down(
     assert seen[0] <= seen[1]
 
 
+async def test_the_loop_announces_itself_and_waits_the_configured_interval(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """คาบที่ถูกมองข้าม = busy loop ที่ล็อกทุกใบที่จองอยู่ไม่หยุด · เทสที่ใช้คาบจิ๋วจับไม่ได้"""
+    caplog.set_level(logging.INFO, logger="app.jobs")
+    slept: list[float] = []
+
+    async def _round(session_factory, *, at):
+        return job.RoundResult(0, 0)
+
+    async def _sleep(seconds: float) -> None:
+        slept.append(seconds)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(job, "release_expired_once", _round)
+    monkeypatch.setattr(job, "asyncio", SimpleNamespace(sleep=_sleep))
+    with pytest.raises(asyncio.CancelledError):
+        await job.run_release_loop(object(), interval_seconds=60)
+
+    assert slept == [60]
+    assert [r.getMessage() for r in caplog.records] == [
+        "reservation release loop started interval_seconds=60"
+    ]
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # lifespan = ผู้เริ่ม/ผู้หยุดเท่านั้น
 # ══════════════════════════════════════════════════════════════════════════
@@ -163,13 +189,21 @@ async def test_positive_interval_starts_the_loop_without_blocking_startup_and_st
     monkeypatch: pytest.MonkeyPatch, fake_loop
 ) -> None:
     monkeypatch.setattr(settings, "RESERVATION_RELEASE_INTERVAL_SECONDS", 7)
+    job_logger = logging.getLogger("app.jobs")
+    job_logger.handlers.clear()
+    job_logger.setLevel(logging.NOTSET)
     tasks_before = asyncio.all_tasks()
 
-    async with app_main.lifespan(app_main.app):
-        # เข้า lifespan ได้ทั้งที่ลูปไม่มีวันจบ = การเริ่มไม่ถ่วงการรับ request
+    # เข้า lifespan ได้ทั้งที่ลูปไม่มีวันจบ = การเริ่มไม่ถ่วงการรับ request
+    # (timeout: ถ้าใครเปลี่ยนเป็น await ลูปตรง ๆ เทสต้องแดง ไม่ใช่ค้าง)
+    async with asyncio.timeout(5), app_main.lifespan(app_main.app):
         await _wait(fake_loop.started)
         assert fake_loop.interval == 7
         assert not fake_loop.cancelled
+        # AC-4 — uvicorn ไม่ตั้ง handler ให้ `app.*` ถ้า lifespan ไม่เปิด log นี้ บรรทัด
+        # started/released จะหายจาก `docker logs` เงียบ ๆ
+        assert job_logger.handlers
+        assert job_logger.level == logging.INFO
 
     assert fake_loop.cancelled
     assert asyncio.all_tasks() == tasks_before  # ไม่มี task ค้าง
@@ -181,7 +215,7 @@ async def test_lifespan_stops_the_loop_even_when_the_app_body_raises(
     monkeypatch.setattr(settings, "RESERVATION_RELEASE_INTERVAL_SECONDS", 7)
 
     with pytest.raises(RuntimeError, match="app crashed"):
-        async with app_main.lifespan(app_main.app):
+        async with asyncio.timeout(5), app_main.lifespan(app_main.app):
             await _wait(fake_loop.started)
             raise RuntimeError("app crashed")
 

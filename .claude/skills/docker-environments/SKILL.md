@@ -93,16 +93,19 @@ recreate → **ลบตัวเดิมสำเร็จ** → สร้า�
 `RESERVATION_RELEASE_INTERVAL_SECONDS` (SIT/production ได้ค่าเริ่ม 60 จาก compose · `0` = ปิด)
 
 ```bash
-# ดู log — บรรทัดของมันขึ้นต้น `app.jobs.release_expired_reservations:`
+# ดู log — ทุกบรรทัดมี `app.jobs.release_expired_reservations:` ต่อจากระดับ (INFO/ERROR)
 docker logs <container> 2>&1 | grep app.jobs
 #   ... reservation release loop started interval_seconds=60   ← ตอน container เริ่ม
 #   ... released poster_id=<uuid> reservation_id=<uuid>        ← ทุกครั้งที่ปล่อยจริง
 #   ... release failed poster_id=<uuid> error_class=<ชื่อคลาส>  ← ใบที่ล้ม (ไม่มีข้อความ exception)
+#   ... release round finished released=N failed=M              ← สรุป เฉพาะรอบที่มีใบล้ม
 #   ... release round failed error_class=<ชื่อคลาส>             ← ทั้งรอบล้ม เช่น DB หลุด
 # รอบที่ไม่มีอะไรทำเงียบสนิท — ไม่เห็นบรรทัดไม่ได้แปลว่าลูปตาย (ดู "started" หลัง restart)
 
 # ปิด: ตั้ง RESERVATION_RELEASE_INTERVAL_SECONDS=0 ใน .env.<env> แล้ว recreate
-docker compose -f docker-compose.yml -f docker-compose.<env>.yml --env-file .env.<env> up -d app
+#   production → re-run job deploy ใน GitHub Actions (IMAGE_TAG ต้องมาจาก deploy.sh)
+#   sit → ต้องมี -p เสมอ:
+docker compose -p posternung-sit -f docker-compose.yml -f docker-compose.sit.yml --env-file .env.sit up -d app
 ```
 
 🔴 compose ขยาย `${RESERVATION_RELEASE_INTERVAL_SECONDS:-60}` จากไฟล์ที่ **`--env-file`** ชี้
