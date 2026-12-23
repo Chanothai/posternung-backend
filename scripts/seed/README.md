@@ -844,9 +844,9 @@ read -rs R2_SECRET_ACCESS_KEY && export R2_SECRET_ACCESS_KEY
   --out scripts/seed/photo-manifest-prod-<รอบ>.csv --public-base-url <URL สาธารณะของ bucket production> --commit
 
 # P3 — ส่งใบรายการขึ้น host ครั้งเดียว ไว้ใน mounted directory (ห้าม copy ใหม่ระหว่าง dry-run กับ commit)
-# <path-scripts-บน-host> = ค่า SCRIPTS_HOST_PATH ใน .env.production บน host (อ่านก่อน:
-#   ssh deploy@<prod-host> 'grep ^SCRIPTS_HOST_PATH= .env.production') — ห้ามพิมพ์ตัวแปรเอง
-#   เพราะ shell บน Mac ขยายให้เป็นค่าว่างก่อนส่งไป host
+# <path-scripts-บน-host> = ต้นทางของ mount /app/scripts (ค่า SCRIPTS_HOST_PATH) — รันบน host เพื่ออ่านค่า:
+#   docker inspect posternung-production-app --format '{{range .Mounts}}{{if eq .Destination "/app/scripts"}}{{.Source}}{{end}}{{end}}'
+#   ห้ามพิมพ์ชื่อตัวแปรในคำสั่ง scp/ssh เพราะ shell บน Mac ขยายให้เป็นค่าว่างก่อนส่งไป host
 scp scripts/seed/photo-manifest-prod-<รอบ>.csv \
   deploy@<prod-host>:<path-scripts-บน-host>/seed/photo-manifest-prod-<รอบ>.csv
 ssh deploy@<prod-host> chmod 0600 <path-scripts-บน-host>/seed/photo-manifest-prod-<รอบ>.csv
