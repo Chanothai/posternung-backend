@@ -63,6 +63,24 @@ async def get_by_id(
     )
 
 
+async def list_poster_ids_with_active_reservation(
+    session: AsyncSession,
+) -> Sequence[uuid.UUID]:
+    """`poster_id` (id ล้วน ไม่ซ้ำ) ของทุกใบที่มีการจอง `active` — **ไม่มีเงื่อนไขเวลา**
+
+    🔴 ตั้งใจไม่กรอง `expires_at` — ตัวตัดสินว่าอะไรหมดเวลามีที่เดียวคือ
+    `order_service.release_due_reservations()` (ADR-0034 A1-D4 ข้อ 2) · ผลนี้เป็นแค่
+    "ใบงานที่ต้องไปดู" อ่านโดยไม่ล็อก จึงอาจเก่าได้ — ผู้ใช้ต้องล็อกแล้วอ่านซ้ำ
+    """
+    result = await session.execute(
+        select(Reservation.poster_id)
+        .where(Reservation.status == ReservationStatus.active)
+        .distinct()
+        .order_by(Reservation.poster_id)
+    )
+    return result.scalars().all()
+
+
 async def list_active_for_poster(
     session: AsyncSession, poster_id: uuid.UUID
 ) -> Sequence[Reservation]:

@@ -191,7 +191,7 @@ async def _transfer_claimed_for(
 
 async def release_due_reservations(
     session: AsyncSession, *, poster_id: uuid.UUID, at: datetime
-) -> None:
+) -> list[uuid.UUID]:
     """ปิดการจองที่หมดอายุของโปสเตอร์ใบนี้ + คืนของขึ้นชั้น (ADR-0033 **D4**)
 
     🔴 **public โดยตั้งใจ — ผู้เรียกที่สองคือ scheduler ของ `ADR-0034`** (INF-33 AC-7)
@@ -210,7 +210,11 @@ async def release_due_reservations(
     อีกตัวคือความทันเวลา** และทั้งคู่ต้องเรียกฟังก์ชันนี้ตัวเดียวกัน
 
     ผู้เรียกต้องล็อกแถว `posters` มาก่อนแล้ว (สมอของ ADR-0033 D3)
+
+    คืน id ของการจองที่ **ถูกพลิกเป็น `expired` จริงรอบนี้** (ว่างถ้าไม่มี) — ให้ตัวรัน
+    ของ INF-61 ลง log ได้ว่าปล่อยใบไหน · ตัวตัดสินยังอยู่ที่นี่ที่เดียว
     """
+    released: list[uuid.UUID] = []
     for reservation in await reservation_repository.list_active_for_poster(
         session, poster_id
     ):
@@ -234,6 +238,8 @@ async def release_due_reservations(
             reason="reservation expired",
             at=at,
         )
+        released.append(reservation.id)
+    return released
 
 
 # ══════════════════════════════════════════════════════════════════════════
