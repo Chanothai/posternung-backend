@@ -46,6 +46,7 @@ MANIFEST_COLUMNS = (
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
+USER_AGENT = "posternung-photo-lane"
 FETCH_TIMEOUT_SECONDS = 30
 
 
@@ -226,7 +227,10 @@ def fetch(url: str, *, limit: int) -> bytes:
     กัน object ผิดตัวที่ใหญ่ผิดปกติไม่ให้ถูกโหลดทั้งก้อน · ผู้เรียกเทียบ sha256 เอง (เกิน limit
     = ไม่มีทางตรง) · ข้อความ error ไม่ใส่ข้อความของ library (อาจมี URL เต็ม)
     """
-    request = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
+    # 🔴 ต้องตั้ง User-Agent เอง — Cloudflare หน้า media ตอบ 403 (error 1010) ให้ `Python-urllib/*`
+    request = urllib.request.Request(
+        url, headers={"Cache-Control": "no-cache", "User-Agent": USER_AGENT}
+    )
     try:
         with urllib.request.urlopen(
             request, timeout=FETCH_TIMEOUT_SECONDS

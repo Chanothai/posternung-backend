@@ -130,13 +130,33 @@ def test_a_folder_without_a_front_photo_is_rejected_whatever_else_it_holds() -> 
         up.plan_folder(PID, [Path("back.jpg"), Path("defect-01.jpg")])
 
 
-def test_overflowing_a_band_is_rejected_loudly() -> None:
-    exactly_full = [Path("front.jpg"), Path("back.jpg")] + [
+def test_a_band_holds_exactly_one_hundred_and_a_three_digit_sequence_cannot_be_named() -> (
+    None
+):
+    """ชื่อรับเลข 1–2 หลัก (0–99) + ห้ามซ้ำลำดับ ⇒ แถบล้นไม่มีทางเกิดจากชื่อไฟล์ — เพดานอยู่ที่ชื่อ"""
+    full = [Path("front.jpg"), Path("back.jpg")] + [
         Path(f"back-{i:02d}.jpg") for i in range(1, 100)
     ]
-    assert len(up.plan_folder(PID, exactly_full)) == 101  # BACK 100 รูปพอดี = ยังไม่ล้น
-    with pytest.raises(PrecheckError, match="เกิน"):
-        up.plan_folder(PID, [*exactly_full, Path("back-00.jpg")])  # รูปที่ 101 ของแถบ
+    planned = up.plan_folder(PID, full)
+    assert [p.sort_order for p in planned if p.kind == "BACK"] == list(range(100, 200))
+    with pytest.raises(PrecheckError, match="อ่านชนิด"):
+        up.plan_folder(PID, [Path("front.jpg"), Path("back-100.jpg")])
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ["front.jpg", "front-0.jpg"],
+        ["front.jpg", "front-00.png"],
+        ["front.jpg", "front.png"],
+        ["front.jpg", "back-1.jpg", "back-01.jpg"],
+    ],
+)
+def test_two_files_with_the_same_kind_and_sequence_are_rejected(
+    names: list[str],
+) -> None:
+    with pytest.raises(PrecheckError, match="ซ้ำลำดับ"):
+        up.plan_folder(PID, [Path(n) for n in names])
 
 
 def test_a_folder_name_that_is_not_a_uuid_is_rejected(tmp_path: Path) -> None:
@@ -485,3 +505,77 @@ def test_the_cli_has_no_target_flag_and_no_default_for_dir_or_out() -> None:
     source = Path(up.__file__).read_text(encoding="utf-8")
     assert '"--target"' not in source
     assert '"--dir"' in source and "required=True" in source
+
+
+# ── INF-59 critic รอบ 1 ────────────────────────────────────────────────────
+
+
+def test_a_jpeg_comment_is_removed_from_the_uploaded_bytes() -> None:
+    import io
+
+    from PIL import Image
+
+    source = io.BytesIO()
+    Image.new("RGB", (40, 30), (9, 9, 9)).save(
+        source, format="JPEG", comment=b"secret-comment"
+    )
+    assert b"secret-comment" in source.getvalue()
+    clean = up.normalize_image(source.getvalue())
+    assert b"secret-comment" not in clean.data
+    assert not Image.open(io.BytesIO(clean.data)).info.get("comment")
+
+
+def test_a_comment_in_downloaded_bytes_fails_the_check() -> None:
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (40, 30)).save(buffer, format="JPEG", comment=b"x")
+    with pytest.raises(PrecheckError, match="comment"):
+        up.assert_clean_and_sized(buffer.getvalue(), width=40, height=30)
+
+
+def test_dirty_bytes_are_caught_before_any_object_is_put(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ไฟล์ที่ 2 ล้างไม่สะอาด ⇒ ไม่มี PUT แม้ไฟล์แรกจะดี — ตรวจทั้งชุดก่อนแตะ bucket"""
+    import dataclasses
+
+    from tests.photo_support import (
+        FakeObjectServer,
+        FakeR2Client,
+        make_image,
+        write_folders,
+    )
+
+    pid = uuid.UUID("3f2a8c91-1111-2222-3333-444455556666")
+    root = write_folders(
+        tmp_path / "p",
+        {pid: {"front.jpg": make_image(), "back.jpg": make_image(seed=2)}},
+    )
+    real = up.normalize_image
+    calls = {"n": 0}
+
+    def second_one_keeps_its_gps(raw: bytes):
+        calls["n"] += 1
+        return (
+            dataclasses.replace(real(raw), data=make_image(gps=True))
+            if calls["n"] == 2
+            else real(raw)
+        )
+
+    monkeypatch.setattr(up, "normalize_image", second_one_keeps_its_gps)
+    with FakeObjectServer() as server:
+        client = FakeR2Client(server)
+        monkeypatch.setattr(up, "r2_client", lambda: client)
+        monkeypatch.setenv("R2_BUCKET", "b")
+        args = argparse.Namespace(
+            dir=root,
+            out=tmp_path / "m.csv",
+            public_base_url=server.base_url,
+            commit=True,
+        )
+        with pytest.raises(PrecheckError, match="ก่อนอัป"):
+            up.run(args)
+        assert client.puts == [] and not (tmp_path / "m.csv").exists()

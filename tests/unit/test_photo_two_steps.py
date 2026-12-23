@@ -186,17 +186,18 @@ def test_readme_production_steps_are_full_commands_in_the_right_order() -> None:
     section = _section()
     markers = [
         "# P1 ",
-        "photo_upload.py --dir <โฟลเดอร์รูป> \\\n  --out <ใบรายการ>.csv --public-base-url",
+        "photo_upload.py --dir <โฟลเดอร์รูป> \\\n  --out scripts/seed/photo-manifest-prod-<รอบ>.csv --public-base-url",
         "# P2 ",
         "read -rs R2_SECRET_ACCESS_KEY",
         "--public-base-url <URL สาธารณะของ bucket production> --commit",
         "# P3 ",
-        "scp <ใบรายการ>.csv",
+        "scp scripts/seed/photo-manifest-prod-<รอบ>.csv",
         "# P4 ",
         "-t posters -t poster_attribute_reviews -t poster_images",
         "# P5 ",
         "poster_ops.py photo apply \\\n  --target production",
         "# P6 ",
+        "H3='<plan-hash",
         "poster_ops.py photo apply --commit",
         '--plan-hash "$H3" --backup-ref "/app/var/ops/backups/$B3"',
         "# P7 ",
@@ -253,3 +254,32 @@ def test_readme_no_longer_carries_the_texts_that_were_false() -> None:
     assert "เส้นที่ 7 กับ 8 มีแค่" not in text
     assert "photo_entry.py --dir" not in text  # ธง --dir ย้ายไปขั้นอัปแล้ว
     assert "PRODUCTION_LANES" in text
+
+
+def test_readme_scp_and_ssh_lines_never_use_a_shell_variable_that_the_mac_would_expand() -> (
+    None
+):
+    """`${SCRIPTS_HOST_PATH}` ในคำสั่ง scp/ssh ขยายบน Mac (ค่าว่าง) ก่อนส่งไป host"""
+    lines = [
+        line
+        for line in _section().splitlines()
+        if line.lstrip().startswith(("scp ", "ssh ", "deploy@"))
+        or "deploy@<prod-host>:" in line
+    ]
+    assert lines
+    for line in lines:
+        assert "${" not in line and "$SCRIPTS_HOST_PATH" not in line, line
+
+
+def test_readme_sets_h3_and_b3_before_the_commit_command_uses_them() -> None:
+    section = _section()
+    assert section.index("B3=$(") < section.index("# P5 ")
+    assert section.index("H3='") < section.index('--plan-hash "$H3"')
+    assert "setopt interactive_comments" in section
+
+
+def test_readme_out_examples_live_under_the_gitignored_seed_directory() -> None:
+    for line in _section().splitlines():
+        if "--out " in line:
+            assert "--out scripts/seed/" in line, line
+    assert "`.jpeg`" in _section()

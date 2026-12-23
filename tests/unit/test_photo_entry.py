@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -1310,3 +1310,158 @@ def test_the_file_writes_only_poster_images_and_never_sends_an_empty_digest() ->
         if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "delete"
     ]
     assert len(deletes) == 1 and deletes[0].args[0].id == "PosterImage"
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# INF-59 critic รอบ 1 — เคสที่ใบเดียวมีทั้ง "คง" และ "ถอด" · plan-hash แบบสลับแถว
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+async def test_a_poster_that_keeps_one_picture_and_drops_another_keeps_the_kept_rows_id(
+    tmp_path: Path,
+    server: FakeObjectServer,
+    db_session: AsyncSession,
+    use_test_session: None,
+) -> None:
+    """ขั้นอัปจริง front+back แล้วรันด้วย front อย่างเดียว — แถว front ต้องเป็นแถวเดิม (id เท่าเดิม)
+    ถ้าโค้ดลบทุกรูปของใบแล้วเพิ่มใหม่ทั้งชุด id จะเปลี่ยน"""
+    pid = await _poster(db_session)
+    both, entries = published_manifest(
+        tmp_path,
+        server,
+        _spec((pid, {"front.jpg": make_image(), "back.jpg": make_image(seed=2)})),
+        name="both.csv",
+    )
+    await run(_args(both, commit=True), "test", now=NOW)
+    front_key = next(e.storage_key for e in entries if e.kind == "FRONT")
+    back_key = next(e.storage_key for e in entries if e.kind == "BACK")
+    front_id = (
+        await db_session.execute(
+            select(PosterImage.id).where(PosterImage.storage_key == front_key)
+        )
+    ).scalar_one()
+
+    only_front, _ = published_manifest(
+        tmp_path, server, _spec((pid, {"front.jpg": make_image()})), name="front.csv"
+    )
+    await run(_args(only_front, commit=True), "test", now=NOW)
+
+    rows = await _images(db_session, pid)
+    assert [r[0] for r in rows] == [front_key] and back_key not in {r[0] for r in rows}
+    assert (
+        await db_session.execute(
+            select(PosterImage.id).where(PosterImage.storage_key == front_key)
+        )
+    ).scalar_one() == front_id
+
+
+def _gone(image_id: int, key: str) -> mod.ExistingImage:
+    return mod.ExistingImage(uuid.UUID(int=image_id), key, "BACK", 100, False, 1, 1)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [_gone(2, "k1"), _gone(1, "k2"), _gone(2, "k2")],
+    ids=["other_id", "other_key", "other_both"],
+)
+def test_swapping_the_row_to_be_removed_for_another_row_changes_the_digest(
+    other,
+) -> None:
+    entries = [_entry(0, sha="a")]
+    first = mod.plan_poster(PID, entries, _state(_gone(1, "k1")))
+    second = mod.plan_poster(PID, entries, _state(other))
+    assert len(first.remove) == len(second.remove) == 1
+    assert mod._plan_digest_input([first]) != mod._plan_digest_input([second])
+
+
+async def test_swapping_one_database_row_for_another_after_the_dry_run_invalidates_the_hash(
+    tmp_path: Path,
+    server: FakeObjectServer,
+    db_session: AsyncSession,
+    use_test_session: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """จำนวนแถวที่จะถอดเท่าเดิม แต่เป็นคนละแถว — hash ต้องเปลี่ยน"""
+    pid, old_keys, manifest, _ = await _production_round(
+        tmp_path, server, db_session, monkeypatch, capsys, old_images=1
+    )
+    await run(_prod_args(manifest, tmp_path), "test", now=NOW)
+    plan_hash = _extract_plan_hash(capsys.readouterr().out)
+    await db_session.execute(delete(PosterImage).where(PosterImage.poster_id == pid))
+    await _put_old_image(db_session, pid, "00-swapped-in.jpg")
+    await db_session.commit()
+    _advance_totp(monkeypatch, at=NOW + timedelta(seconds=30))
+    with pytest.raises(PrecheckError, match="plan-hash"):
+        await run(
+            _prod_args(
+                manifest,
+                tmp_path,
+                commit=True,
+                plan_hash=plan_hash,
+                backup_ref=str(tmp_path / "backups" / "prod.dump"),
+            ),
+            "test",
+            now=NOW,
+        )
+    assert old_keys[0] not in {r[0] for r in await _images(db_session, pid)}
+
+
+async def test_a_manifest_size_that_disagrees_with_the_object_is_refused_even_when_the_hash_matches(
+    tmp_path: Path, server: FakeObjectServer, db_session: AsyncSession
+) -> None:
+    import dataclasses
+
+    pid = await _poster(db_session)
+    _, entries = published_manifest(
+        tmp_path, server, _spec((pid, {"front.jpg": make_image()}))
+    )
+    lying = dataclasses.replace(entries[0], size_bytes=entries[0].size_bytes + 5)
+    with pytest.raises(PrecheckError, match="ขนาดไม่ตรง"):
+        mod.verify_objects([lying])
+
+
+def test_an_integrity_error_while_writing_is_not_reported_as_a_connection_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    async def boom(*_a, **_k):
+        raise IntegrityError("stmt", {}, Exception("duplicate key value secret-detail"))
+
+    monkeypatch.setattr(mod, "_load_env", lambda target: None)
+    monkeypatch.setattr(mod, "assert_target", lambda url, target: "db/test")
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@127.0.0.1/x")
+    monkeypatch.setattr(mod, "run", boom)
+    monkeypatch.setattr(
+        "sys.argv", ["photo_entry.py", "--manifest", str(tmp_path / "m.csv")]
+    )
+    assert mod.main() == 1
+    err = capsys.readouterr().err
+    assert (
+        "ต่อ database ไม่ได้" not in err
+        and "rollback" in err
+        and "IntegrityError" in err
+    )
+    assert "secret-detail" not in err
+
+
+async def test_every_fetch_sends_a_user_agent_that_the_cdn_does_not_block(
+    tmp_path: Path, server: FakeObjectServer, db_session: AsyncSession
+) -> None:
+    """Cloudflare จริงตอบ 403 ให้ `Python-urllib/*` — ตัว server ปลอมจำลองกฎเดียวกัน"""
+    import urllib.error
+    import urllib.request
+
+    pid = await _poster(db_session)
+    _, entries = published_manifest(
+        tmp_path, server, _spec((pid, {"front.jpg": make_image()}))
+    )
+    url = f"{server.base_url}/{entries[0].storage_key}"
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        urllib.request.urlopen(url)  # noqa: S310 — UA เริ่มต้นของ urllib
+    assert exc.value.code == 403
+    assert (
+        mod.fetch(url, limit=entries[0].size_bytes)
+        == server.objects[entries[0].storage_key]
+    )

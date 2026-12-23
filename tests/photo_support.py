@@ -64,6 +64,11 @@ class FakeObjectServer:
             def do_GET(self) -> None:  # noqa: N802 — ชื่อที่ http.server กำหนด
                 key = self.path.lstrip("/")
                 outer.requests.append(key)
+                # Cloudflare จริงตอบ 403 (error 1010) ให้ UA ของ urllib เปล่า ๆ — ทุกเทสต้องเจอพฤติกรรมนี้
+                if self.headers.get("User-Agent", "").startswith("Python-urllib"):
+                    self.send_response(403)
+                    self.end_headers()
+                    return
                 body = outer.objects.get(key)
                 if body is None:
                     self.send_response(404)

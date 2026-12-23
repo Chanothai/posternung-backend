@@ -648,7 +648,7 @@ def main() -> int:
     import asyncio
 
     from asyncpg.exceptions import PostgresError
-    from sqlalchemy.exc import SQLAlchemyError
+    from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
     try:
         return asyncio.run(run(args, target_label, now=now))
@@ -657,6 +657,14 @@ def main() -> int:
         return 1
     except OSError as exc:
         print(f"ต่อ database ไม่ได้ (target={args.target}): {exc}", file=sys.stderr)
+        return 1
+    except IntegrityError as exc:
+        # ต่อ DB ได้แล้ว — ชนข้อจำกัด (เช่น key ซ้ำกับใบอื่น) · ทรานแซกชัน rollback ทั้งก้อนแล้ว
+        print(
+            f"เขียนไม่สำเร็จ ({type(exc).__name__}) — rollback แล้ว ไม่มีแถวถูกเปลี่ยน "
+            "(เช่น storage_key ชนกับรูปของใบอื่น) · ตรวจใบรายการแล้ว dry-run ใหม่",
+            file=sys.stderr,
+        )
         return 1
     except (PostgresError, SQLAlchemyError) as exc:
         # ‹INF-51 · มติ 2 GATE 1› ดู manual_entry.py — พิมพ์แค่ชื่อ exception เพราะ error

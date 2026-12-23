@@ -51,7 +51,6 @@ REPO_ROOT = SEED_DIR.parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.seed._photo_manifest import (  # noqa: E402
-    BAND_SIZE,
     BANDS,
     ManifestEntry,
     build_storage_key,
@@ -139,7 +138,7 @@ def plan_folder(poster_id: uuid.UUID, files: list[Path]) -> list[PlannedFile]:
     """🔴 pure — วางลำดับของใบเดียว · `sort_order` นับจาก**ต้นแถบ**ของแต่ละชนิดเสมอ
 
     เรียงตาม (แถบ, ลำดับในชื่อไฟล์, ชื่อไฟล์) ⇒ ผลคงที่ทุกรอบ · รูปนำ = `FRONT` ตัวแรก ·
-    ไม่มี `front*` = ปฏิเสธทั้งโฟลเดอร์ (ไม่ดูว่า DB มีอยู่แล้วหรือไม่ — A10-D3) · ล้นแถบ = ปฏิเสธ
+    ไม่มี `front*` = ปฏิเสธทั้งโฟลเดอร์ (ไม่ดูว่า DB มีอยู่แล้วหรือไม่ — A10-D3) · (kind, ลำดับ) ซ้ำ = ปฏิเสธ (เลขในชื่อ 0–99 ⇒ แถบไม่มีทางล้น)
     """
     parsed = [(*parse_kind(path.name), path) for path in files]
     if not any(kind == "FRONT" for kind, _, _ in parsed):
@@ -148,16 +147,20 @@ def plan_folder(poster_id: uuid.UUID, files: list[Path]) -> list[PlannedFile]:
             "  ขัด BR-06 (ADR-0026 D8) — โฟลเดอร์ = รูปทั้งหมดของใบหลังรอบนี้ (A10-D3) "
             "ทุกใบต้องมีรูปหน้าในโฟลเดอร์เองเสมอ"
         )
+    names: dict[tuple[str, int], str] = {}
+    for kind, seq, path in parsed:
+        if (kind, seq) in names:
+            raise PrecheckError(
+                f"`{poster_id}` — `{path.name}` ซ้ำลำดับกับ `{names[(kind, seq)]}` "
+                f"({kind} ลำดับ {seq}) · ตั้งชื่อให้ (ชนิด, ลำดับ) ไม่ซ้ำกัน"
+            )
+        names[(kind, seq)] = path.name
     planned: list[PlannedFile] = []
     next_in_band = dict(BANDS)
     for kind, _seq, path in sorted(
         parsed, key=lambda r: (BANDS[r[0]], r[1], r[2].name)
     ):
         sort_order = next_in_band[kind]
-        if sort_order >= BANDS[kind] + BAND_SIZE:
-            raise PrecheckError(
-                f"`{poster_id}` — รูป {kind} เกิน {BAND_SIZE} รูป (เพดานของแถบ · ADR-0026 D5)"
-            )
         next_in_band[kind] = sort_order + 1
         planned.append(
             PlannedFile(
@@ -207,7 +210,7 @@ def normalize_image(raw: bytes) -> CleanImage:
             image = image.convert("RGB")
         buffer = io.BytesIO()
         if fmt == "JPEG":
-            image.save(buffer, format="JPEG", quality=95, optimize=True)
+            image.save(buffer, format="JPEG", quality=95, optimize=True, comment=b"")
         else:
             image.save(buffer, format="PNG", optimize=True)
     except PrecheckError:
@@ -233,8 +236,13 @@ def assert_clean_and_sized(data: bytes, *, width: int, height: int) -> None:
     if b"Exif\x00\x00" in data or b"http://ns.adobe.com/xap" in data:
         raise PrecheckError("พบ EXIF/XMP ในไบต์ที่ดาวน์โหลดกลับมา")
     image = Image.open(io.BytesIO(data))
-    if len(image.getexif()) or image.info.get("exif") or image.info.get("xmp"):
-        raise PrecheckError("พบ EXIF/XMP ในไบต์ที่ดาวน์โหลดกลับมา")
+    if (
+        len(image.getexif())
+        or image.info.get("exif")
+        or image.info.get("xmp")
+        or image.info.get("comment")
+    ):
+        raise PrecheckError("พบ EXIF/XMP/comment ในไบต์ที่ดาวน์โหลดกลับมา")
     if image.size != (width, height):
         raise PrecheckError(
             f"กว้าง/สูงจริง {image.size[0]}×{image.size[1]} ไม่ตรงที่บันทึก {width}×{height}"
@@ -295,6 +303,15 @@ def prepare(root: Path) -> list[tuple[PlannedFile, CleanImage, ManifestEntry]]:
                 clean = normalize_image(item.path.read_bytes())
             except PrecheckError as exc:
                 raise PrecheckError(f"`{poster_id}/{item.path.name}` — {exc}") from None
+            # ตรวจไบต์ที่จะอัปก่อน PUT ใด ๆ ทั้งชุด — ไฟล์ที่ล้างไม่สะอาดต้องไม่ถึง bucket สักไฟล์
+            try:
+                assert_clean_and_sized(
+                    clean.data, width=clean.width, height=clean.height
+                )
+            except PrecheckError as exc:
+                raise PrecheckError(
+                    f"`{poster_id}/{item.path.name}` — ก่อนอัป: {exc}"
+                ) from None
             sha256 = hashlib.sha256(clean.data).hexdigest()
             if sha256 in seen:
                 raise PrecheckError(

@@ -776,10 +776,10 @@ reservation ที่ยัง `active` อยู่ (ไม่มี `--force`)
 ```bash
 # ขั้น 1 — บน Mac · dry-run ไม่อัปอะไร ไม่เขียนใบรายการ
 ./venv/bin/python scripts/seed/photo_upload.py \
-  --dir photos --out photo-manifest.csv --public-base-url <URL สาธารณะของ bucket>
+  --dir photos --out scripts/seed/photo-manifest.csv --public-base-url <URL สาธารณะของ bucket>
 # ขั้น 2 — ในคอนเทนเนอร์ (dev/sit ใช้ --target เหมือนเส้นอื่น · production ดู §เส้นที่ 8 บน production ข้างล่าง)
-./venv/bin/python scripts/seed/photo_entry.py --manifest photo-manifest.csv           # dry-run
-./venv/bin/python scripts/seed/photo_entry.py --manifest photo-manifest.csv --commit
+./venv/bin/python scripts/seed/photo_entry.py --manifest scripts/seed/photo-manifest.csv           # dry-run
+./venv/bin/python scripts/seed/photo_entry.py --manifest scripts/seed/photo-manifest.csv --commit
 ```
 
 **หนึ่งโฟลเดอร์ = หนึ่งใบ · ชื่อโฟลเดอร์คือ `poster_uuid` · ชื่อไฟล์คือชนิดของรูป**
@@ -801,7 +801,7 @@ photos/3f2a8c91-…/  front.jpg  front-02.jpg  back.jpg  defect-01.jpg  defect-0
 
 🔴 **ชื่อไฟล์อ่านไม่ออก = ปฏิเสธทั้งรอบ ไม่มี default** (ADR-0026 D2) — `IMG_2481.jpg`
 ที่ก๊อปจากกล้องมาตรง ๆ จะถูกปฏิเสธพร้อมบอกรูปแบบที่รับ · **ตัวเล็กเท่านั้น** ทั้งชื่อและนามสกุล ·
-**ทุกโฟลเดอร์ต้องมี `front*`** (BR-06) · นามสกุลที่รับ `.jpg` `.png` เท่านั้น
+**ทุกโฟลเดอร์ต้องมี `front*`** (BR-06) · นามสกุลไฟล์ที่รับ `.jpg` `.jpeg` `.png` (ตัวเล็ก · ไฟล์ที่อัปขึ้น bucket เป็น `.jpg`/`.png` เสมอ) · **ชื่อซ้ำลำดับถูกปฏิเสธ** (เช่น `front.jpg` กับ `front-0.jpg` = FRONT ลำดับ 0 ทั้งคู่)
 
 **`sort_order` นับจากต้นแถบของ `kind` ทุกครั้ง** (A10-D3): `FRONT` 0–99 · `BACK` 100–199 ·
 `DEFECT` 200–299 — เพราะโฟลเดอร์คือชุดทั้งหมด ไม่มี "นับต่อจากของเดิม"
@@ -833,19 +833,23 @@ dry-run พิมพ์ต่อใบ: ชื่อ · status · อยู่�
 (เส้นนี้ไม่เขียนค่าที่ต้องมีเวลาตัดสิน) · ที่ต่างมีแค่ข้อด้านล่าง ทำตามลำดับ **ห้ามข้าม**:
 
 ```bash
-# P1 — บน Mac: dry-run (ไม่อัปอะไร · ไม่ต่อ DB) ดูว่าโฟลเดอร์ผ่านกฎชื่อไฟล์
+# P1 — บน Mac (zsh: รัน `setopt interactive_comments` ก่อนถ้าจะก๊อปบล็อกนี้ทั้งก้อน): dry-run (ไม่อัปอะไร · ไม่ต่อ DB) ดูว่าโฟลเดอร์ผ่านกฎชื่อไฟล์
 ./venv/bin/python scripts/seed/photo_upload.py --dir <โฟลเดอร์รูป> \
-  --out <ใบรายการ>.csv --public-base-url <URL สาธารณะของ bucket production>
+  --out scripts/seed/photo-manifest-prod-<รอบ>.csv --public-base-url <URL สาธารณะของ bucket production>
 
 # P2 — บน Mac: อัปจริง · credential ใส่ใน shell เอง ไม่พิมพ์ไม่ใส่ argv (read -s ไม่แสดงค่า)
 export R2_ENDPOINT_URL='<…>' R2_ACCESS_KEY_ID='<…>' R2_BUCKET='<ชื่อ bucket production>'
 read -rs R2_SECRET_ACCESS_KEY && export R2_SECRET_ACCESS_KEY
 ./venv/bin/python scripts/seed/photo_upload.py --dir <โฟลเดอร์รูป> \
-  --out <ใบรายการ>.csv --public-base-url <URL สาธารณะของ bucket production> --commit
+  --out scripts/seed/photo-manifest-prod-<รอบ>.csv --public-base-url <URL สาธารณะของ bucket production> --commit
 
 # P3 — ส่งใบรายการขึ้น host ครั้งเดียว ไว้ใน mounted directory (ห้าม copy ใหม่ระหว่าง dry-run กับ commit)
-scp <ใบรายการ>.csv deploy@<prod-host>:${SCRIPTS_HOST_PATH}/seed/photo-manifest-prod-<รอบ>.csv
-ssh deploy@<prod-host> chmod 0600 ${SCRIPTS_HOST_PATH}/seed/photo-manifest-prod-<รอบ>.csv
+# <path-scripts-บน-host> = ค่า SCRIPTS_HOST_PATH ใน .env.production บน host (อ่านก่อน:
+#   ssh deploy@<prod-host> 'grep ^SCRIPTS_HOST_PATH= .env.production') — ห้ามพิมพ์ตัวแปรเอง
+#   เพราะ shell บน Mac ขยายให้เป็นค่าว่างก่อนส่งไป host
+scp scripts/seed/photo-manifest-prod-<รอบ>.csv \
+  deploy@<prod-host>:<path-scripts-บน-host>/seed/photo-manifest-prod-<รอบ>.csv
+ssh deploy@<prod-host> chmod 0600 <path-scripts-บน-host>/seed/photo-manifest-prod-<รอบ>.csv
 
 # P4 — บน host: backup (ต้องมี poster_images — เส้นนี้ลบแถวด้วย)
 docker exec posternung-production-db sh -c \
@@ -862,6 +866,7 @@ docker exec -it posternung-production-app \
   --audit-log /app/var/ops/audit/photo.jsonl
 
 # P6 — commit: TOTP รอบใหม่ · ใบรายการเดิมเป๊ะ · H3 จาก P5 · B3 จาก P4
+H3='<plan-hash ที่ P5 พิมพ์ออกมา>'
 docker exec -it posternung-production-app \
   python scripts/seed/poster_ops.py photo apply --commit \
   --target production --actor <อีเมลแอดมิน google> \
