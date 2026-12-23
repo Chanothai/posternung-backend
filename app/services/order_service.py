@@ -438,6 +438,12 @@ async def create_order(
     if poster is None:
         raise PosterNotFound()
 
+    # 🔴 อ่านแถวจองซ้ำ **ใต้ล็อก** (ADR-0034 A1-D6) — ค่าที่อ่านข้างบนเกิดก่อนรอล็อก
+    # ถ้าตัวรันปล่อยการจองนี้ระหว่างที่เรารอ ค่านั้นเก่าแล้ว (ใช้ได้แค่หา `poster_id`)
+    reservation = await reservation_repository.get_by_id(session, reservation_id)
+    if reservation is None:
+        raise ReservationNotFound()
+
     if reservation.user_id != buyer_user_id:
         # ไม่บอกว่า "เป็นของคนอื่น" — ตอบเหมือนไม่มีใบนี้ (กันการไล่เดา id)
         raise ReservationNotFound()
