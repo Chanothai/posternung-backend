@@ -133,7 +133,6 @@ def parse_manifest(raw: bytes) -> list[ManifestEntry]:
             "ใบรายการ header ไม่ตรง — ต้องเป็น: " + ",".join(MANIFEST_COLUMNS)
         )
     entries: list[ManifestEntry] = []
-    seen_keys: set[str] = set()
     for lineno, cells in enumerate(rows[1:], start=2):
         if not any(cell.strip() for cell in cells):
             continue
@@ -173,9 +172,6 @@ def parse_manifest(raw: bytes) -> list[ManifestEntry]:
                 lineno,
                 "storage_key ไม่ตรงกับ (poster_uuid, sort_order, sha256) ของแถวเดียวกัน",
             )
-        if key in seen_keys:
-            raise _fail(lineno, "storage_key ซ้ำในไฟล์")
-        seen_keys.add(key)
         entries.append(
             ManifestEntry(
                 poster_id=poster_id,
