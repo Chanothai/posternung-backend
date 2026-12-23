@@ -336,6 +336,19 @@ def prepare(root: Path) -> list[tuple[PlannedFile, CleanImage, ManifestEntry]]:
     return prepared
 
 
+def _error_name(exc: Exception) -> str:
+    """ชนิดของ exception + รหัสสั้นของ S3 (`AccessDenied` · `NoSuchBucket`) ถ้ามี
+
+    พิมพ์เฉพาะรหัสที่เป็นตัวอักษร/เลขล้วน — ข้อความเต็มของ SDK อาจมี access key หรือ URL
+    """
+    response = getattr(exc, "response", None)
+    error = response.get("Error") if isinstance(response, dict) else None
+    code = error.get("Code") if isinstance(error, dict) else None
+    if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9]{1,40}", code):
+        return f"{type(exc).__name__} [{code}]"
+    return type(exc).__name__
+
+
 def upload_and_verify(
     prepared: list[tuple[PlannedFile, CleanImage, ManifestEntry]],
     *,
@@ -356,7 +369,7 @@ def upload_and_verify(
                 CacheControl=CACHE_CONTROL,
             )
         except Exception as exc:  # noqa: BLE001 — พิมพ์แค่ชนิด ไม่พิมพ์ข้อความของ SDK
-            raise PrecheckError(f"PUT ล้มเหลว {label}: {type(exc).__name__}") from None
+            raise PrecheckError(f"PUT ล้มเหลว {label}: {_error_name(exc)}") from None
         uploaded.append(entry.storage_key)
         try:
             body = fetch(f"{base_url}/{entry.storage_key}", limit=entry.size_bytes)

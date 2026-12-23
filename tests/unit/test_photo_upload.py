@@ -579,3 +579,28 @@ def test_dirty_bytes_are_caught_before_any_object_is_put(
         with pytest.raises(PrecheckError, match="ก่อนอัป"):
             up.run(args)
         assert client.puts == [] and not (tmp_path / "m.csv").exists()
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("AccessDenied", "ClientError [AccessDenied]"),
+        ("AKIA secret/url?x=1", "ClientError"),
+        ("A" * 41, "ClientError"),
+        (None, "ClientError"),
+    ],
+)
+def test_a_failed_put_names_the_s3_code_but_never_the_sdk_message(code, expected):
+    class ClientError(Exception):
+        """ทรงเดียวกับ botocore — เทสไม่ต้องมี boto3"""
+
+        def __init__(self, response):
+            super().__init__(response["Error"]["Message"])
+            self.response = response
+
+    error = {"Message": "access key AKIASECRET at https://account.example"}
+    if code is not None:
+        error["Code"] = code
+    exc = ClientError({"Error": error})
+
+    assert up._error_name(exc) == expected
