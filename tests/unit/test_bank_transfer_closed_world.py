@@ -28,9 +28,18 @@ ROOT = Path(__file__).resolve().parents[2]
 KEY = "bank_transfer"
 
 # ชื่อที่ผูกกับเลขบัญชี/PromptPay — literal ที่ผูกกับชื่อเหล่านี้ต้องเป็นเลขตัวเดียวซ้ำ (A11-D8 ข้อ 2)
-NUMBER_NAMES = frozenset({"account_no", "promptpay_id", "bank_account_no"})
+NUMBER_NAMES = frozenset(
+    {
+        "account_no",
+        "promptpay_id",
+        "bank_account_no",
+        "promptpay_phone",
+        "promptpay_reference",
+    }
+)
 # ชื่อบัญชีต้องมาจากค่าปลอมชุดเดียวที่ประกาศที่ `tests/bank_transfer_support.py` — ไม่มี literal ผูกชื่อนี้ที่ไหนเลย
 NAME_NAMES = frozenset({"account_name"})
+OLD_SETTING_KEY = "platform_promptpay_id"
 
 
 def _py_files(*parts: str) -> list[Path]:
@@ -39,10 +48,23 @@ def _py_files(*parts: str) -> list[Path]:
     )
 
 
-def bound_string_literals(source: str, names: frozenset[str]) -> list[tuple[str, str]]:
+def bound_string_literals(
+    source: str, names: frozenset[str], *, suffix: bool = False
+) -> list[tuple[str, str]]:
     """(ชื่อ, ค่า) ของทุก literal สตริงที่ถูก **ผูก** กับชื่อใน `names` — keyword · key ของ dict · assign ·
     ค่า default ของพารามิเตอร์"""
     found: list[tuple[str, str]] = []
+
+    def _hit(name: str | None) -> bool:
+        # `suffix=True`: ค่าคงที่แบบ FAKE_B_ACCOUNT_NO (ตัวพิมพ์ใหญ่ + คำนำหน้า) ก็นับว่าผูกกับชื่อเลข
+        if name is None:
+            return False
+        lowered = name.lower()
+        if lowered == OLD_SETTING_KEY:  # ชื่อคีย์เก่าของ migration — ไม่ใช่เลขบัญชี
+            return False
+        return lowered in names or (
+            suffix and any(lowered.endswith("_" + n) for n in names)
+        )
 
     def _is_str(node: ast.AST | None) -> bool:
         return isinstance(node, ast.Constant) and isinstance(node.value, str)
@@ -55,24 +77,25 @@ def bound_string_literals(source: str, names: frozenset[str]) -> list[tuple[str,
         return None
 
     for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.keyword) and node.arg in names and _is_str(node.value):
+        if isinstance(node, ast.keyword) and _hit(node.arg) and _is_str(node.value):
             found.append((node.arg, node.value.value))
         elif isinstance(node, ast.Dict):
             for key, value in zip(node.keys, node.values):
                 if (
                     isinstance(key, ast.Constant)
-                    and key.value in names
+                    and isinstance(key.value, str)
+                    and _hit(key.value)
                     and _is_str(value)
                 ):
                     found.append((key.value, value.value))
         elif isinstance(node, ast.Assign):
             for target in node.targets:
                 name = _target_name(target)
-                if name in names and _is_str(node.value):
+                if _hit(name) and _is_str(node.value):
                     found.append((name, node.value.value))
         elif isinstance(node, ast.AnnAssign):
             name = _target_name(node.target)
-            if name in names and _is_str(node.value):
+            if _hit(name) and _is_str(node.value):
                 found.append((name, node.value.value))
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             args = node.args
@@ -90,7 +113,7 @@ def _offenders(files: list[Path]) -> list[str]:
     bad: list[str] = []
     for path in files:
         source = path.read_text(encoding="utf-8")
-        for name, value in bound_string_literals(source, NUMBER_NAMES):
+        for name, value in bound_string_literals(source, NUMBER_NAMES, suffix=True):
             if not is_repeated_digit(value):
                 bad.append(
                     f"{path.relative_to(ROOT)}: {name} ผูกกับ literal ที่ไม่ใช่เลขตัวเดียวซ้ำ"
@@ -147,7 +170,7 @@ def test_the_existing_seller_fixtures_are_covered_by_the_rule_not_exempted() -> 
 def test_the_detector_flags_each_binding_shape_that_carries_a_non_repeated_number(
     source: str,
 ) -> None:
-    hits = bound_string_literals(source, NUMBER_NAMES)
+    hits = bound_string_literals(source, NUMBER_NAMES, suffix=True)
     assert hits and not all(is_repeated_digit(v) for _, v in hits)
 
 
@@ -164,7 +187,7 @@ def test_the_detector_flags_each_binding_shape_that_carries_a_non_repeated_numbe
 def test_the_detector_passes_repeated_digits_and_non_literal_bindings(
     source: str,
 ) -> None:
-    hits = bound_string_literals(source, NUMBER_NAMES)
+    hits = bound_string_literals(source, NUMBER_NAMES, suffix=True)
     assert all(is_repeated_digit(v) for _, v in hits)
 
 
@@ -422,3 +445,16 @@ def test_the_directory_does_not_shadow_a_standard_library_module() -> None:
     assert shadows == []
     assert not (scripts / "platform").exists()
     assert (scripts / "platform_settings" / "platform_settings_ops.py").is_file()
+
+
+def test_the_detector_also_sees_prefixed_uppercase_constants_when_suffix_matching() -> (
+    None
+):
+    """🔴 mutation C1: `FAKE_B_ACCOUNT_NO = <เลขไม่ซ้ำ>` ต้องถูกจับ — ชื่อคงที่มีคำนำหน้าและตัวพิมพ์ใหญ่"""
+    source = 'FAKE_B_ACCOUNT_NO = "1234567890"\nPLATFORM_PROMPTPAY_ID = "x"'
+    assert (
+        bound_string_literals(source, NUMBER_NAMES) == []
+    )  # โหมดเดิมไม่จับ (พิสูจน์ว่าต่างกันจริง)
+    assert bound_string_literals(source, NUMBER_NAMES, suffix=True) == [
+        ("FAKE_B_ACCOUNT_NO", "1234567890")
+    ]
