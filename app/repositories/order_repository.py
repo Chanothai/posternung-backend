@@ -49,6 +49,23 @@ async def list_awaiting_payment_due_dates(
     return [(status, due_at) for status, due_at in (await session.execute(stmt)).all()]
 
 
+async def get_for_buyer(
+    session: AsyncSession, order_id: uuid.UUID, buyer_id: uuid.UUID
+) -> tuple[Order, datetime | None] | None:
+    """ออร์เดอร์ใบเดียวของผู้ซื้อคนนั้น + `reservations.expires_at` — **อ่านอย่างเดียว ไม่ล็อก**
+
+    🔴 `buyer_id` อยู่ใน query เอง (ไม่ใช่เช็คทีหลัง) — ของคนอื่นกับไม่มีอยู่จึงให้ผลเดียวกัน
+    คือ `None` ตั้งแต่ชั้นนี้ ไม่มีโอกาสที่ชั้นบนลืมเช็ค (ADR-0035 A7-D4)
+    """
+    stmt = (
+        select(Order, Reservation.expires_at)
+        .outerjoin(Reservation, Reservation.id == Order.reservation_id)
+        .where(Order.id == order_id, Order.buyer_id == buyer_id)
+    )
+    row = (await session.execute(stmt)).first()
+    return (row[0], row[1]) if row else None
+
+
 async def list_for_buyer(
     session: AsyncSession, buyer_id: uuid.UUID, *, limit: int, offset: int
 ) -> tuple[list[OrderListRow], int]:
