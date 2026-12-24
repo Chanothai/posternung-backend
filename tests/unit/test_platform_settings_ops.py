@@ -1504,3 +1504,171 @@ async def test_production_refuses_before_any_write_when_the_fingerprint_key_cann
     out = capsys.readouterr()
     assert "DRY-RUN" not in out.out
     assert await _row(db_session) == before and not audit.exists()
+
+
+# --------------------------------------------------------------------------
+# 🔴 เลขเต็มอยู่ใน str(exc) จริง — ทั้งขั้นอ่าน ขั้น commit และ exception ที่หลุดออกจาก main() (INF-46 รอบ 2)
+#
+# เทสก่อนหน้าใช้ CHECK ที่ Postgres ตัดค่าเกิน 64 ไบต์ จึงเห็นแค่ต้น JSON — เทสชุดนี้ใช้ trigger ที่
+# `RAISE EXCEPTION ... NEW.value` ให้ข้อความของ DB มีค่าเต็มทั้งก้อน (ไม่ถูกตัด) + parameter ที่ SQLAlchemy
+# พิมพ์ใน str(exc) · control assertion พิสูจน์ก่อนว่าเลขเต็มอยู่ในข้อความจริง
+# --------------------------------------------------------------------------
+
+_LEAKY_TRIGGER = [
+    """
+    CREATE FUNCTION inf46_leak_probe() RETURNS trigger AS $$
+    BEGIN
+        IF NEW.key = 'bank_transfer' AND NEW.value <> '' THEN
+            RAISE EXCEPTION 'probe rejected value %', NEW.value;
+        END IF;
+        RETURN NEW;
+    END $$ LANGUAGE plpgsql
+    """,
+    "CREATE TRIGGER inf46_leak_probe BEFORE UPDATE ON platform_settings "
+    "FOR EACH ROW EXECUTE FUNCTION inf46_leak_probe()",
+]
+
+
+async def _install_leaky_trigger(session: AsyncSession) -> None:
+    for statement in _LEAKY_TRIGGER:
+        await session.execute(text(statement))
+
+
+async def test_control_the_untruncated_driver_message_and_the_parameters_carry_the_full_number(
+    db_session: AsyncSession,
+) -> None:
+    from sqlalchemy.exc import DBAPIError
+
+    actor = await _an_actor(db_session)
+    await _install_leaky_trigger(db_session)
+    with pytest.raises(DBAPIError) as exc:
+        async with db_session.begin_nested():
+            await repo.set_bank_transfer_raw(
+                db_session, _stored(typed()), updated_by=actor.id
+            )
+    assert _stored(typed()) in str(exc.value.orig)  # ค่าเต็มทั้งก้อน ไม่ถูกตัด
+    assert FAKE_A_ACCOUNT_NO in str(exc.value.orig)
+    assert FAKE_A_ACCOUNT_NO in str(
+        exc.value
+    )  # str(exc) ที่ผู้รันจะเห็นถ้า print ตรง ๆ
+    assert "[parameters:" in str(exc.value)
+
+
+async def test_commit_stage_with_the_full_number_inside_the_error_leaks_nothing(
+    db_session: AsyncSession, tmp_path: Path, capsys
+) -> None:
+    """🔴 mutation: พิมพ์ `{exc}` แทนชื่อชนิดที่ `except Exception` ของขั้น commit → ต้องแดงเพราะเจอเลขเต็ม"""
+    actor = await _an_actor(db_session)
+    audit = tmp_path / "a.jsonl"
+    await _install_leaky_trigger(db_session)
+
+    rc = await _run(db_session, _args(actor=actor, commit=True, audit_log=audit))
+
+    out = capsys.readouterr()
+    assert rc == 1 and "🔴 ล้มเหลว:" in out.err
+    raw_audit = audit.read_text(encoding="utf-8")
+    assert [r["phase"] for r in _lines(audit)] == ["intent", "failed"]
+    for blob in (out.out, out.err, raw_audit):
+        assert FAKE_A_ACCOUNT_NO not in blob and "probe rejected" not in blob
+        assert FAKE_A_ACCOUNT_NAME not in blob and _stored(typed()) not in blob
+        assert "[parameters" not in blob and "[SQL" not in blob
+
+
+async def test_a_rollback_that_also_fails_does_not_let_the_original_message_escape(
+    db_session: AsyncSession, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """rollback ล้มซ้ำ → exception ใหม่จะ chain ข้อความเดิมเข้า traceback · ต้องกลืนไว้ที่นี่"""
+    actor = await _an_actor(db_session)
+    audit = tmp_path / "a.jsonl"
+
+    async def _boom_commit():
+        raise RuntimeError(f"commit detail {FAKE_A_ACCOUNT_NO}")
+
+    async def _boom_rollback():
+        raise RuntimeError(f"rollback detail {FAKE_A_ACCOUNT_NO}")
+
+    monkeypatch.setattr(db_session, "commit", _boom_commit)
+    monkeypatch.setattr(db_session, "rollback", _boom_rollback)
+
+    rc = await _run(db_session, _args(actor=actor, commit=True, audit_log=audit))
+
+    out = capsys.readouterr()
+    assert rc == 1
+    assert _lines(audit)[-1]["error"] == "RuntimeError"
+    _assert_no_full_numbers(out.out, out.err, audit.read_text(encoding="utf-8"))
+
+
+def _real_driver_error():
+    """DBAPIError จริงของ SQLAlchemy ที่ statement/parameters/orig มีเลขเต็มทั้งหมด"""
+    from sqlalchemy.exc import DBAPIError
+
+    return DBAPIError(
+        "UPDATE platform_settings SET value=:value",
+        {"value": _stored(typed())},
+        Exception(f"Failing row contains ({_stored(typed())})"),
+    )
+
+
+def _asyncpg_error():
+    from asyncpg.exceptions import PostgresError
+
+    return PostgresError(f"detail {FAKE_A_ACCOUNT_NO}")
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [
+        _real_driver_error,
+        _asyncpg_error,
+        lambda: RuntimeError(f"unexpected {FAKE_A_ACCOUNT_NO}"),
+        lambda: OSError(f"{FAKE_A_ACCOUNT_NO}"),
+    ],
+    ids=["sqlalchemy-dbapi", "asyncpg", "runtime", "oserror"],
+)
+def test_nothing_that_escapes_main_carries_the_full_number(
+    monkeypatch, capfd, factory
+) -> None:
+    """exception ใดก็ตามที่โผล่ออกจาก `run()` (ขั้นอ่านโผล่ออกมาแบบนี้ เพราะอยู่ก่อน try ของ commit)
+    ต้องจบด้วย exit 1 และข้อความที่ผู้รันเห็นไม่มีเลข · ไม่มี traceback หลุดออกมาจาก `main()`
+    """
+    monkeypatch.setattr(
+        sys, "argv", ["x", SET, "--actor", "a@example.test", "--target", "dev"]
+    )
+    monkeypatch.setattr(ops, "_load_env", lambda target: None)
+    monkeypatch.setattr(ops, "assert_target", lambda url, target: TARGET_LABEL)
+    monkeypatch.setenv(
+        "DATABASE_URL", "postgresql+asyncpg://u:p@localhost/poster_nung_test"
+    )
+
+    async def _fail(args, target_label, *, now):
+        raise factory()
+
+    monkeypatch.setattr(ops, "run", _fail)
+
+    rc = ops.main()
+
+    captured = capfd.readouterr()
+    assert rc == 1
+    _assert_no_full_numbers(captured.out, captured.err)
+    assert "Traceback" not in captured.err and "[parameters" not in captured.err
+    assert "Failing row" not in captured.err and "[SQL" not in captured.err
+
+
+async def test_read_stage_failure_propagates_unprinted_and_unaudited_to_main(
+    db_session: AsyncSession, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """ขั้นอ่านล้ม (หลังพิมพ์ค่าแล้ว ก่อนแตะ audit) — dispatch ไม่พิมพ์/ไม่เขียน audit เอง ปล่อยให้ `main()` จัดการ
+    (ครอบด้วยเทส `test_nothing_that_escapes_main…`)"""
+    actor = await _an_actor(db_session)
+    audit = tmp_path / "a.jsonl"
+
+    async def _read_fails(session, *, for_update=False):
+        raise _real_driver_error()
+
+    monkeypatch.setattr(repo, "get_bank_transfer_row", _read_fails)
+    with pytest.raises(Exception) as exc:
+        await _run(db_session, _args(actor=actor, commit=True, audit_log=audit))
+    assert FAKE_A_ACCOUNT_NO in str(exc.value)  # control: ข้อความของมันมีเลขจริง
+    out = capsys.readouterr()
+    _assert_no_full_numbers(out.out, out.err)
+    assert not audit.exists()
