@@ -110,8 +110,11 @@ LANES: dict[str, Lane] = {
     ),
     "photo": Lane(
         8,
-        "นำเข้ารูปจากโฟลเดอร์ในเครื่อง (ไม่มีใบงาน — อ่านชนิดจากชื่อไฟล์)",
+        "รูปของใบ = โฟลเดอร์ในเครื่อง — สองขั้นคนละเครื่อง (ADR-0015 A10): "
+        "sheet = อัปขึ้น bucket แล้วเขียนใบรายการ (เครื่องผู้ดูแล ไม่ต่อ DB) · "
+        "apply = เขียนแถวจากใบรายการ",
         apply="photo_entry.py",
+        sheet="photo_upload.py",
     ),
     "create": Lane(
         9,
@@ -126,6 +129,7 @@ LANES: dict[str, Lane] = {
 EXCLUDED: dict[str, str] = {
     "_shared.py": "โมดูลกลาง ไม่ใช่สคริปต์ที่คนเรียก",
     "poster_ops.py": "ตัวมันเอง",
+    "_photo_manifest.py": "โมดูลกลางของเส้นที่ 8 (รูปแบบใบรายการ) ไม่ใช่สคริปต์ที่คนเรียก",
     "ai_suggest.py": (
         "รันด้วย venv คนละตัว (scripts/seed/.venv/bin/python — README §เส้นที่ 2) "
         "ถ้าเรียกจากที่นี่จะได้ interpreter ผิดตัวแบบเงียบ ๆ"
@@ -169,7 +173,7 @@ def _usage() -> str:
         "สคริปต์ที่ต้องเรียกตรง เรียกผ่านประตูนี้ไม่ได้:",
     ]
     for filename, reason in EXCLUDED.items():
-        if filename in ("_shared.py", "poster_ops.py"):
+        if filename in ("_shared.py", "poster_ops.py", "_photo_manifest.py"):
             continue
         lines.append(f"  {filename:<20} {reason}")
     return "\n".join(lines)

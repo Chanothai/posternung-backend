@@ -89,7 +89,15 @@ def _sold_entry_argv(target: str) -> list[str]:
 
 
 def _photo_entry_argv(target: str) -> list[str]:
-    return ["photo_entry.py", "--target", target]
+    # ‹INF-59› `--manifest` บังคับ (ไม่มี default) — ไฟล์ไม่ต้องมีจริง: ป้ายของ target
+    # ถูกตัดสินก่อน `run()` จะเปิดไฟล์
+    return [
+        "photo_entry.py",
+        "--manifest",
+        "/nonexistent-photo-manifest.csv",
+        "--target",
+        target,
+    ]
 
 
 def _order_ops_argv(target: str) -> list[str]:

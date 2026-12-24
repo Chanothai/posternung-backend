@@ -104,7 +104,8 @@ docker ps --format '{{.Names}}\t{{.Ports}}'    # port 5432 publish ออกม�
 | `split_entry.py` | **INSERT** แถวลูกใหม่ + แถว `poster_splits` คู่กัน (ADR-0024 · INF-22) — `--target production` เปิดแล้ว · `--counts` บังคับเมื่อมีแถวที่กรอก (INF-52 A8) | ✅ เขียน | `./venv/bin/python` |
 | `create_entry.py` | **INSERT** แถว `posters` อิสระ ไม่มีพ่อ (เส้นที่ 9 · ADR-0015 A8 · INF-52) — ไม่มีตัวสร้างใบงาน | ✅ เขียน | `./venv/bin/python` |
 | `sold_entry.py` | เรียก `poster_service.mark_sold()` — **UPDATE** `status`→`sold` + `sold_at` (ADR-0025 · INF-24, **ไม่เขียน ORM ตรง**) | ✅ เขียน | `./venv/bin/python` |
-| `photo_entry.py` | **INSERT** `poster_images` จากโฟลเดอร์รูปในเครื่อง + อัปโหลดขึ้น R2 (ADR-0026 · INF-27) | ✅ เขียน | `./venv/bin/python` |
+| `photo_upload.py` | ขั้น 1 ของเส้นที่ 8: ล้าง EXIF + อัปขึ้น R2 + GET กลับตรวจ + เขียนใบรายการ — **ไม่ต่อ DB** (ADR-0015 A10 · INF-59) | ไม่เขียน DB | `./venv/bin/python` (บน Mac) |
+| `photo_entry.py` | ขั้น 2 ของเส้นที่ 8: **DELETE+INSERT** `poster_images` ตามใบรายการ ใต้ล็อก — ไม่เขียน `posters` ไม่ลบ object (ADR-0015 A10 · INF-59) | ✅ เขียน | `./venv/bin/python` |
 | `poster_ops.py` | **ไม่ทำอะไรเอง** — เรียกสคริปต์ข้างบนตามชื่อ lane (INF-26 · ดูหัวข้อถัดไป) | ผ่านตัวที่มันเรียก | `./venv/bin/python` |
 
 **cwd ไหนก็ได้** — ทุกตัวอ้าง path จากตำแหน่งไฟล์ตัวเอง (`Path(__file__)`) และอ่าน `.env`
@@ -146,8 +147,8 @@ input ต้นทาง (`posters-seed.csv` · `images-manifest.csv`) ไม่
 
 `<lane> <action>` โดย lane = `seed` · `suggest` · `manual` · `reference` · `correction`
 · `split` · `sold` · `photo` (เรียงตามหมายเลขเส้นใน §5) และ action = `sheet` (สร้างใบงาน)
-หรือ `apply` (เขียน DB) · **เส้นที่ 7 กับ 8 มีแค่ `apply`** — เส้นที่ 7 ไม่มีใบงาน CSV
-(ADR-0025 OD-3) ส่วนเส้นที่ 8 "ใบงาน" ของมันคือตัวโฟลเดอร์รูปเอง ชื่อไฟล์คือช่องที่คนกรอก
+หรือ `apply` (เขียน DB) · **เส้นที่ 7 มีแค่ `apply`** — ไม่มีใบงาน CSV (ADR-0025 OD-3) ·
+เส้นที่ 8 `sheet` = `photo_upload.py` (อัปรูป + เขียนใบรายการ บน Mac) ส่วน `apply` = `photo_entry.py` (เขียนแถว)
 
 🔴 **คำสั่งเดิมทุกตัวยังใช้ได้เหมือนเดิม ไม่ถูก deprecate และจะไม่ถูกถอด** — ตัวอย่าง
 ที่เหลือทั้งหน้านี้จึงยังเขียนด้วยชื่อไฟล์ตรง ๆ ต่อไป · `poster_ops.py` เป็น**หน้ากาก
@@ -767,11 +768,18 @@ reservation ที่ยัง `active` อยู่ (ไม่มี `--force`)
 ถูกถอนไปแล้วทั้งชั้น และด่าน `is_publishable()` บล็อกที่ `verified_at` เป็น NULL อยู่แล้ว
 ⇒ **ความเสี่ยงขายของที่ไม่มีอยู่จริง ถูกกันด้วยด่าน ไม่ใช่ด้วยความจำของคนนับ**
 
-### เส้นที่ 8 — นำเข้ารูปจากโฟลเดอร์ในเครื่อง (ADR-0026 · INF-27)
+### เส้นที่ 8 — นำเข้ารูปจากโฟลเดอร์ในเครื่อง (ADR-0015 Amendment 10 · INF-59 · ADR-0026)
+
+**สองขั้นคนละเครื่อง** — ขั้นแรกอยู่บน Mac (ไม่ต่อ DB) ขั้นที่สองอยู่ในคอนเทนเนอร์ app
+(ไม่มี Pillow/boto3 และไม่มี credential ของ bucket) · ตัวกลางคือ **ใบรายการ CSV**:
 
 ```bash
-./venv/bin/python scripts/seed/photo_entry.py --dir photos              # dry-run
-./venv/bin/python scripts/seed/photo_entry.py --dir photos --commit
+# ขั้น 1 — บน Mac · dry-run ไม่อัปอะไร ไม่เขียนใบรายการ
+./venv/bin/python scripts/seed/photo_upload.py \
+  --dir photos --out scripts/seed/photo-manifest.csv --public-base-url <URL สาธารณะของ bucket>
+# ขั้น 2 — ในคอนเทนเนอร์ (dev/sit ใช้ --target เหมือนเส้นอื่น · production ดู §เส้นที่ 8 บน production ข้างล่าง)
+./venv/bin/python scripts/seed/photo_entry.py --manifest scripts/seed/photo-manifest.csv           # dry-run
+./venv/bin/python scripts/seed/photo_entry.py --manifest scripts/seed/photo-manifest.csv --commit
 ```
 
 **หนึ่งโฟลเดอร์ = หนึ่งใบ · ชื่อโฟลเดอร์คือ `poster_uuid` · ชื่อไฟล์คือชนิดของรูป**
@@ -780,32 +788,116 @@ reservation ที่ยัง `active` อยู่ (ไม่มี `--force`)
 photos/3f2a8c91-…/  front.jpg  front-02.jpg  back.jpg  defect-01.jpg  defect-02.jpg
 ```
 
-🔴 **เส้นเดียวที่เขียน `poster_images`** และ **ทางเข้าเดียวของรูปนับจากนี้** (ADR-0026
-**D10**) — `migrate_to_r2.py` ที่ดึงรูปจาก CDN ของ TikTok ถูก retire ไปแล้วที่ PR #66
+🔴 **โฟลเดอร์ = ชุดรูปทั้งหมดของใบนั้น** (A10-D3) — รูปที่อยู่ใน DB แต่ไม่อยู่ในโฟลเดอร์
+**ถูกลบ** รูปใหม่ถูกเพิ่ม รูปที่ `storage_key` ตรงและค่าอื่นตรงด้วยถูกคงไว้ · ลบกับเพิ่มเกิดใน
+ทรานแซกชันเดียว (ลบก่อนเพิ่ม เพราะ `uq_poster_images_primary` ไม่ deferrable) ผู้อ่านจึงไม่มีวันเห็นใบที่ไม่มี
+`FRONT` · **ไม่ลบ object ใน bucket เลย** (ลบรูปที่หน้าร้านอาจยังถือ URL อยู่ = รูปเสีย) ·
+แถวที่ key ตรงแต่ค่าอื่นต่าง (ชนิด · ลำดับ · รูปนำ · ขนาด) ถูกแทนที่ ไม่ถูก "คง" เงียบ ๆ ·
+เส้นนี้**ไม่เขียนคอลัมน์ใดของ `posters`** — ไม่แตะ `status` · `verified_at` · `published_at`
+
+🔴 **ใบที่ไม่ว่างถูกปฏิเสธทั้งไฟล์** (A10-D5) — ถ้าใบใดในใบรายการมี `status` ไม่ใช่ `available` ·
+มีการจองที่ยัง `active` หรือมีออร์เดอร์ที่ยังไม่จบ ⇒ **ไม่เขียนสักใบ** (ไม่ใช่ข้ามใบนั้นแล้วทำที่เหลือ) ·
+ตรวจซ้ำอีกรอบใต้ล็อกแถว `posters` (เรียงตาม id) และถ้าแผนเปลี่ยนไประหว่างนั้นก็ปฏิเสธเช่นกัน
 
 🔴 **ชื่อไฟล์อ่านไม่ออก = ปฏิเสธทั้งรอบ ไม่มี default** (ADR-0026 D2) — `IMG_2481.jpg`
-ที่ก๊อปจากกล้องมาตรง ๆ จะถูกปฏิเสธพร้อมบอกรูปแบบที่รับ · เดาผิดแปลว่ารูปตำหนิไปโผล่
-หน้า Home ในฐานะรูปหน้าใบ ซึ่งผู้ซื้อเห็นทันที · **ตัวเล็กเท่านั้น** ทั้งชื่อและนามสกุล
+ที่ก๊อปจากกล้องมาตรง ๆ จะถูกปฏิเสธพร้อมบอกรูปแบบที่รับ · **ตัวเล็กเท่านั้น** ทั้งชื่อและนามสกุล ·
+**ทุกโฟลเดอร์ต้องมี `front*`** (BR-06) · นามสกุลไฟล์ที่รับ `.jpg` `.jpeg` `.png` (ตัวเล็ก · ไฟล์ที่อัปขึ้น bucket เป็น `.jpg`/`.png` เสมอ) · **ชื่อซ้ำลำดับถูกปฏิเสธ** (เช่น `front.jpg` กับ `front-0.jpg` = FRONT ลำดับ 0 ทั้งคู่)
 
-🔴 **โฟลเดอร์ที่ไม่มี `front*` ถูกปฏิเสธทั้งโฟลเดอร์** ถ้าใบนั้นยังไม่มีรูป `FRONT` ใน DB
-(BR-06 · ADR-0026 **D8** ชั้นที่ 3) — ใบที่มีแต่รูปตำหนิจะขึ้นร้านแบบไม่มีรูปให้แสดง
+**`sort_order` นับจากต้นแถบของ `kind` ทุกครั้ง** (A10-D3): `FRONT` 0–99 · `BACK` 100–199 ·
+`DEFECT` 200–299 — เพราะโฟลเดอร์คือชุดทั้งหมด ไม่มี "นับต่อจากของเดิม"
 
-**`sort_order` มาจากแถบของ `kind` เอง** (D5): `FRONT` 0–99 · `BACK` 100–199 ·
-`DEFECT` 200–299 ⇒ เรียงด้วย `sort_order` อย่างเดียวได้ลำดับกลุ่มถูกเสมอทั้งฝั่ง API
-และฝั่งแอป · ใบที่มีรูปเดิมจะ**นับต่อในแถบเดียวกัน ไม่ใช่ต่อท้าย `max()` ทั้งใบ**
+**key ของ object** = `posters/public/<poster_uuid>/<NN>-<sha256 ของไบต์ที่อัปจริง 32 ตัวแรก><นามสกุล>` —
+แฮชของ**ไบต์หลังล้าง EXIF/หมุนแล้ว** ไม่ใช่ของไฟล์ต้นทาง: key ผูกกับเนื้อที่อยู่ใน bucket 1:1
+ขั้นเขียนแถวตรวจได้ และเพราะ object ตั้ง `Cache-Control: immutable` ถ้า Pillow เปลี่ยนผลลัพธ์ในอนาคตจะได้ key ใหม่
+ไม่ใช่ทับ object ที่ CDN แคชไปแล้ว
 
-**รันซ้ำได้** — `storage_key` มี sha256 ของเนื้อไฟล์อยู่ในชื่อ ไฟล์เดิมจึงถูก**ข้าม
-พร้อมรายงาน** ไม่สร้างแถวซ้ำ
+**ขั้น 1 (`photo_upload.py`)** — อ่านโฟลเดอร์ · ตรวจชื่อไฟล์ · `exif_transpose` แล้วบันทึกโดยไม่มี EXIF (รูปมือถือมี GPS) ·
+`PUT` ผ่าน boto3 · **GET กลับทาง `--public-base-url`** แล้วเทียบ sha256 และตรวจว่าไม่มี EXIF/GPS ·
+ผ่านครบจึงเขียนใบรายการ (ปฏิเสธการเขียนทับไฟล์เดิม) · `--public-base-url` **ไม่มี default และไม่เดา** ·
+bucket/URL ที่ไม่ใช่ target เดียวกันถูกจับที่ GET กลับ (404) · credential **อ่านจาก shell env เท่านั้น**:
+`R2_ENDPOINT_URL` · `R2_ACCESS_KEY_ID` · `R2_SECRET_ACCESS_KEY` · `R2_BUCKET` — ไม่มี flag รับค่าเหล่านี้
+และ error แสดงแค่ชื่อชนิดของ exception ไม่แสดงข้อความของ SDK · ต้องมี Pillow + boto3
+(`./venv/bin/pip install -r requirements-dev.txt`)
 
-⚠️ **`--commit` ต้องมี Pillow + boto3 + env ของ R2 ครบ 4 ตัว** (`R2_ENDPOINT_URL` ·
-`R2_ACCESS_KEY_ID` · `R2_SECRET_ACCESS_KEY` · `R2_BUCKET`) — สองไลบรารีอยู่ใน
-`requirements-dev.txt` (`./venv/bin/pip install -r requirements-dev.txt`) ส่วน credential
-**ไม่อยู่ใน repo โดยตั้งใจ** · dry-run ไม่ต้องใช้ทั้งคู่ แต่จะบอกในรายงานว่ายังไม่ได้ตรวจ
-ว่าไฟล์เป็นรูปจริง · **ไม่มีโหมดอัปโหลดโดยไม่ล้าง EXIF** (รูปมือถือมี GPS ติดมาด้วย)
+**ขั้น 2 (`photo_entry.py`)** — อ่านใบรายการแบบ fail-closed (header · uuid · ชนิด · แถบ · key ที่สร้างซ้ำได้ ·
+FRONT ต่อใบ) · **GET ทุก key ทาง `MEDIA_BASE_URL` ของ target แล้วเทียบ sha256 ทั้ง dry-run และ commit ก่อนล็อก** ·
+dry-run พิมพ์ต่อใบ: ชื่อ · status · อยู่บนร้านหรือไม่ · รายการที่จะลบ/เพิ่ม · จำนวนก่อน→หลังต่อชนิด · plan-hash ·
+รันซ้ำอ่านสถานะจาก DB จริงทุกครั้ง — ใบที่ตรงกับโฟลเดอร์แล้วได้ "ไม่มีอะไรเปลี่ยน" และไม่เขียนสักแถว
 
-⚠️ **อัปโหลดกับเขียน DB ไม่อยู่ในทรานแซกชันเดียวกัน** — อัปโหลดก่อน แล้ว INSERT ·
-ถ้า DB ล้มจะเหลือ object กำพร้าใน R2 และสคริปต์**พิมพ์ key ที่ต้องตามลบออกมาให้ครบ**
-· เลือกทางนี้เพราะทิศตรงข้าม (แถวชี้ object ที่ไม่มีจริง) = รูปเสียบนหน้าร้าน
+⚠️ **อัปโหลดกับเขียน DB ไม่อยู่ในทรานแซกชันเดียวกัน** — อัปก่อน แล้วค่อยเขียนแถว · ถ้าขั้น 1 ล้มกลางทาง
+สคริปต์**พิมพ์ key ที่อัปไปแล้วออก stderr** (object กำพร้าไม่เป็นอันตราย · แถวที่ชี้ object ที่ไม่มีจริงต่างหากที่เสียหน้าร้าน)
+
+#### เส้นที่ 8 บน production — คำสั่งเต็ม (ADR-0015 A10-D1 · INF-59)
+
+ใช้ด่าน 8 ข้อของ §7 และลำดับ dry-run → commit ของ §7.2 ทุกประการ · ไม่มี `--reviewed-at`
+(เส้นนี้ไม่เขียนค่าที่ต้องมีเวลาตัดสิน) · ที่ต่างมีแค่ข้อด้านล่าง ทำตามลำดับ **ห้ามข้าม**:
+
+```bash
+# P1 — บน Mac (zsh: รัน `setopt interactive_comments` ก่อนถ้าจะก๊อปบล็อกนี้ทั้งก้อน): dry-run (ไม่อัปอะไร · ไม่ต่อ DB) ดูว่าโฟลเดอร์ผ่านกฎชื่อไฟล์
+./venv/bin/python scripts/seed/photo_upload.py --dir <โฟลเดอร์รูป> \
+  --out scripts/seed/photo-manifest-prod-<รอบ>.csv --public-base-url <URL สาธารณะของ bucket production>
+
+# P2 — บน Mac: อัปจริง · credential ใส่ใน shell เอง ไม่พิมพ์ไม่ใส่ argv (read -s ไม่แสดงค่า)
+export R2_ENDPOINT_URL='<…>' R2_ACCESS_KEY_ID='<…>' R2_BUCKET='<ชื่อ bucket production>'
+read -rs R2_SECRET_ACCESS_KEY && export R2_SECRET_ACCESS_KEY
+./venv/bin/python scripts/seed/photo_upload.py --dir <โฟลเดอร์รูป> \
+  --out scripts/seed/photo-manifest-prod-<รอบ>.csv --public-base-url <URL สาธารณะของ bucket production> --commit
+
+# P3 — ส่งใบรายการขึ้น host ครั้งเดียว ไว้ใน mounted directory (ห้าม copy ใหม่ระหว่าง dry-run กับ commit)
+# <path-scripts-บน-host> = ต้นทางของ mount /app/scripts (ค่า SCRIPTS_HOST_PATH) — รันบน host เพื่ออ่านค่า:
+#   docker inspect posternung-production-app --format '{{range .Mounts}}{{if eq .Destination "/app/scripts"}}{{.Source}}{{end}}{{end}}'
+#   ห้ามพิมพ์ชื่อตัวแปรในคำสั่ง scp/ssh เพราะ shell บน Mac ขยายให้เป็นค่าว่างก่อนส่งไป host
+scp scripts/seed/photo-manifest-prod-<รอบ>.csv \
+  deploy@<prod-host>:<path-scripts-บน-host>/seed/photo-manifest-prod-<รอบ>.csv
+ssh deploy@<prod-host> chmod 0600 <path-scripts-บน-host>/seed/photo-manifest-prod-<รอบ>.csv
+
+# P4 — บน host: backup (ต้องมี poster_images — เส้นนี้ลบแถวด้วย)
+docker exec posternung-production-db sh -c \
+  'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+   -t posters -t poster_attribute_reviews -t poster_images \
+   -f "/backups/$(date -u +%Y%m%dT%H%M%SZ).dump"'
+B3=$(docker exec posternung-production-db sh -c 'ls -t /backups | head -1'); echo "$B3"
+
+# P5 — dry-run บน production: อ่านรายการลบ/เพิ่มต่อใบทุกใบ แล้วจด plan-hash (H3)
+docker exec -it posternung-production-app \
+  python scripts/seed/poster_ops.py photo apply \
+  --target production --actor <อีเมลแอดมิน google> \
+  --manifest /app/scripts/seed/photo-manifest-prod-<รอบ>.csv \
+  --audit-log /app/var/ops/audit/photo.jsonl
+
+# P6 — commit: TOTP รอบใหม่ · ใบรายการเดิมเป๊ะ · H3 จาก P5 · B3 จาก P4
+H3='<plan-hash ที่ P5 พิมพ์ออกมา>'
+docker exec -it posternung-production-app \
+  python scripts/seed/poster_ops.py photo apply --commit \
+  --target production --actor <อีเมลแอดมิน google> \
+  --manifest /app/scripts/seed/photo-manifest-prod-<รอบ>.csv \
+  --audit-log /app/var/ops/audit/photo.jsonl \
+  --plan-hash "$H3" --backup-ref "/app/var/ops/backups/$B3"
+
+# P7 — ตรวจบน host: บรรทัด committed ต้องมี removed_keys ต่อใบ (key ที่ถอด — ใช้กู้ได้)
+tail -2 /opt/posternung-ops/audit/photo.jsonl
+
+# P8 — เพิกถอน token ของ R2 ที่ใช้อัปทันทีที่จบ (ที่ dashboard ของ R2 · token ตัวนี้เขียน bucket ได้)
+unset R2_ENDPOINT_URL R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET
+```
+
+**ซ้อมบน SIT ก่อนเสมอ** — ใช้ bucket และ `--public-base-url` ของ SIT · ใบรายการวางที่
+`scripts/seed/` (mount `:ro` เห็นได้ทันที) · `MEDIA_BASE_URL` ของ SIT ต้องชี้ bucket เดียวกัน:
+
+```bash
+docker compose -p posternung-sit -f docker-compose.yml -f docker-compose.sit.yml --env-file .env.sit \
+  exec app python scripts/seed/photo_entry.py --manifest scripts/seed/photo-manifest-sit.csv --target sit
+```
+
+(เพิ่ม `--commit` เมื่ออ่าน dry-run แล้ว) · ใบที่ id ต่างกันระหว่าง SIT กับ production ซ้อมด้วยใบจริงไม่ได้ —
+ซ้อมกับใบที่ id เท่ากัน (แถว seed เป็น uuid5 เท่ากันทุก environment)
+
+#### เส้นที่ 8 — ROLLBACK (แยกต่างหาก — ไม่ใช่ขั้นถัดไปของข้างบน)
+
+ใช้เมื่อ commit แล้วพบว่าชุดรูปผิดเท่านั้น · **ห้ามลบ object ใน bucket** ในทุกกรณี ·
+แถว `poster_images` ที่ถูกลบกู้ได้จากไฟล์ backup ของ P4 (`pg_restore` เฉพาะตาราง `poster_images` เข้าตารางชั่วคราว
+แล้วเลือกแถวของใบที่ผิดกลับมา — ทำด้วยมือโดยเจ้าของ ไม่มีสคริปต์) · รายการ key ที่ถอดต่อใบอยู่ใน
+บรรทัด `committed` ของ `photo.jsonl` · อีกทางที่ง่ายกว่า: ทำใบรายการชุดที่ถูกต้องแล้วรันเส้นนี้ซ้ำอีกรอบ
 
 ## 6. กติกาที่ใช้ร่วมกันทุกตัว
 
@@ -850,20 +942,22 @@ photos/3f2a8c91-…/  front.jpg  front-02.jpg  back.jpg  defect-01.jpg  defect-0
   ‹แก้ 2026-09-21 · เดิมบรรทัดนี้เขียนว่า "production ไม่มีให้เลือกในสคริปต์ตัวไหนเลย"
   ซึ่งไม่จริงแล้ว› `TARGETS = ("dev", "sit", "production")` ประกาศที่
   `scripts/_production_gate.py` ที่เดียว (`manual_entry.py` re-export object เดียวกัน
-  · ทุกเส้นที่มี `--target` import ทูเพิลนี้) — **แต่แค่สามเส้น** (`manual` ·
-  `correction` · `seller`) ผ่านด่านจริงได้ เส้นอื่นถูกปฏิเสธที่ `production_gate()` เสมอ (ดู §7)
+  · ทุกเส้นที่มี `--target` import ทูเพิลนี้) — **เฉพาะเส้นใน `PRODUCTION_LANES`**
+  (วันนี้ `manual` · `correction` · `seller` · `admin` · `split` · `create` · `photo`) ผ่านด่านจริงได้
+  เส้นอื่นถูกปฏิเสธที่ `production_gate()` เสมอ (ดู §7)
 
 ## 7. `--target production` — ด่าน 8 ข้อของ ADR-0015 Amendment 3 (INF-44)
 
 🔴 **เปิดแล้วเฉพาะ `manual_entry.py` · `correction_entry.py` · `split_entry.py` · `create_entry.py`
-(สองตัวหลัง: ADR-0015 Amendment 8 / INF-52 — §5 เส้นที่ 6 และ 9) · `scripts/sellers/seller_ops.py` ·
+(สองตัวหลัง: ADR-0015 Amendment 8 / INF-52 — §5 เส้นที่ 6 และ 9) · `photo_entry.py`
+(ADR-0015 Amendment 10 / INF-59 — §5 เส้นที่ 8) · `scripts/sellers/seller_ops.py` ·
 `scripts/admins/admin_ops.py`** (เซตจริงอ่านจาก `PRODUCTION_LANES` ใน `scripts/_production_gate.py` ·
 lane `seller` เปิดโดย ADR-0015 Amendment 6 / INF-47 — คำสั่งอยู่ที่ `scripts/sellers/README.md` · lane `admin`
 เปิดโดย ADR-0015 Amendment 7 / INF-55 — คำสั่งอยู่ที่ `scripts/admins/README.md` · ทั้งสองไม่ใช่ §7.2) — เส้นอื่นรับ `--target production` ผ่าน argparse
 ได้เหมือนเดิม แต่ถูกปฏิเสธทันทีที่ `run()` เรียก `production_gate()` เพราะชื่อเส้นไม่อยู่
 ใน `PRODUCTION_LANES` เปิดเส้นถัดไป = เพิ่มชื่อเข้าเซตนั้นบรรทัดเดียว **พร้อม AC ของ
-ตัวเอง** (`order_ops` → `SCR-08` · `reference`/`sold`/`photo` → เปิดทีละเส้น
-เมื่อมี AC — `photo` ติด `BL-153`)
+ตัวเอง** (`order_ops` → `SCR-08` · `reference`/`sold` → เปิดทีละเส้น
+เมื่อมี AC)
 
 **ด่าน 8 ข้อ (บังคับทั้ง dry-run และ commit เว้นที่ระบุ commit เท่านั้น):**
 

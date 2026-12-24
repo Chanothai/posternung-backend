@@ -164,7 +164,13 @@ def test_only_sold_photo_and_create_have_no_sheet_maker() -> None:
     # ‹2026-08-16› เส้นที่ 8 เข้ามาเป็นตัวที่สองที่ไม่มีใบงาน — ด้วยเหตุผลคนละอย่าง:
     # `sold` เพราะปริมาณน้อยจึงใช้ argument ต่อใบ (ADR-0025 OD-3) ส่วน `photo`
     # เพราะ "ใบงาน" ของมันคือตัวโฟลเดอร์รูปเอง ชื่อไฟล์คือช่องที่คนกรอก
-    assert without_sheet == {"sold", "photo", "create"}
+    # ‹2026-12-23 · INF-59› `photo` ได้ `sheet` = `photo_upload.py` (ขั้นอัป — เขียนใบรายการ
+    # ให้ขั้น `apply` อ่าน) ⇒ ออกจากเซตนี้ · ชื่อเทสคงไว้ตามที่ล็อกกันไว้เดิม (ไม่ลบเทส)
+    assert without_sheet == {"sold", "create"}
+    assert poster_ops.LANES["photo"].scripts == {
+        "apply": "photo_entry.py",
+        "sheet": "photo_upload.py",
+    }
 
 
 # ---------------------------------------------------------------- AC-6 · AC-7
@@ -206,7 +212,7 @@ def test_the_help_screen_names_every_lane_and_every_script() -> None:
         for script in lane.scripts.values():
             assert script in usage
     for filename in poster_ops.EXCLUDED:
-        if filename in ("_shared.py", "poster_ops.py"):
+        if filename in ("_shared.py", "poster_ops.py", "_photo_manifest.py"):
             continue
         assert (
             filename in usage

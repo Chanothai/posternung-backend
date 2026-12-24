@@ -72,15 +72,18 @@ async def test_lane_not_in_production_lanes_is_rejected_before_touching_db(
         )
 
 
-def test_production_lanes_is_exactly_six_names_and_still_excludes_seed() -> None:
+def test_production_lanes_is_exactly_seven_names_and_still_excludes_seed() -> None:
     """A3-D4 รายการปิด · A6-D1 (INF-47) เพิ่ม "seller" · A7-D1 (INF-55) เพิ่ม "admin" ·
-    A8-D1 (INF-52) เพิ่ม "split" และ "create" — **6 ชื่อ** · ไม่มี order_ops/reference/
-    sold/photo และ **"seed" (เส้นที่ 1) ไม่เปิด** (A8 Alternatives ข้อ 1)
+    A8-D1 (INF-52) เพิ่ม "split" และ "create" · A10-D1 (INF-59) เพิ่ม "photo" — **7 ชื่อ** ·
+    ไม่มี order_ops/reference/sold และ **"seed" (เส้นที่ 1) ไม่เปิด** (A8 Alternatives ข้อ 1)
 
-    เดิมชื่อ `test_production_lanes_is_exactly_manual_correction_seller_and_admin`
-    (เซตสี่ชื่อ) — เปลี่ยนชื่อและเซตตาม A8-D1 ไม่ลบ"""
+    เดิมชื่อ `test_production_lanes_is_exactly_six_names_and_still_excludes_seed` (เซตหกชื่อ)
+    — เปลี่ยนชื่อและเซตตาม A10-D1 ไม่ลบ"""
     assert gate.PRODUCTION_LANES == frozenset(
-        {"manual", "correction", "seller", "admin", "split", "create"}
+        {"manual", "correction", "seller", "admin", "split", "create", "photo"}
+    )
+    assert (
+        "sold" not in gate.PRODUCTION_LANES and "reference" not in gate.PRODUCTION_LANES
     )
     assert "seed" not in gate.PRODUCTION_LANES
 
