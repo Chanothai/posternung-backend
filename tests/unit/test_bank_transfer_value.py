@@ -346,3 +346,53 @@ def test_every_other_stored_shape_is_unusable_not_an_exception(raw: str) -> None
     reading = bt.parse_stored(raw)
     assert reading.state is bt.BankTransferState.UNUSABLE
     assert reading.value is None
+
+
+# --------------------------------------------------------------------------
+# เลขหลุดเข้าช่องชื่อ (INF-46 M-3) — ตัวตรวจกลาง ใช้ทั้ง lane และตัวอ่าน
+# --------------------------------------------------------------------------
+
+_SIX_DIGITS_IN_ONE_RUN = [
+    "สาขา 123456",
+    "สาขา 1234-56",
+    "สาขา 123 456",
+    "สาขา 12 34 56",
+    "1234–567–890",  # en dash (Pd)
+    "สาขา ๑๒๓๔๕๖",  # เลขไทย
+    "สาขา ١٢٣٤٥٦",  # อารบิก-อินดิก
+    "สาขา １２３４５６",  # เต็มความกว้าง
+    "สาขา 12๓4５6",  # ผสมหลายอักษร
+    "123456789012",
+]
+_ALLOWED_DIGITS = [
+    "สาขาปี 2567",  # พ.ศ. 4 หลัก
+    "สาขา 12345",  # 5 หลัก = ขอบที่ยังผ่าน
+    "12345 ก 67890",  # ตัวอักษรคั่น = รีเซ็ต
+    "สาขา 2567 / 2568 ก",  # เครื่องหมาย / คั่น
+    "เลขที่ 99/9 หมู่ 1",
+]
+
+
+@pytest.mark.parametrize("field", ["bank_name", "account_name"])
+@pytest.mark.parametrize("bad", _SIX_DIGITS_IN_ONE_RUN)
+def test_names_reject_six_or_more_consecutive_digits_without_echoing_them(
+    field: str, bad: str
+) -> None:
+    problems = _problems(**{field: bad})
+    assert [p for p in problems if p.startswith(f"{field}:")]
+    rendered = " ".join(problems)
+    assert bad not in rendered
+    assert not any(ch.isdigit() and ch not in "0123456789" for ch in rendered)
+    assert "123456" not in rendered
+
+
+@pytest.mark.parametrize("field", ["bank_name", "account_name"])
+@pytest.mark.parametrize("ok", _ALLOWED_DIGITS)
+def test_names_with_short_digit_runs_are_accepted(field: str, ok: str) -> None:
+    assert getattr(_normalize(**{field: ok}), field) == ok
+
+
+def test_a_stored_value_with_an_account_number_in_the_name_is_unusable() -> None:
+    """ตัวอ่านใช้ตัวตรวจเดียวกัน — ค่าที่เก็บไว้แล้วมีเลขในชื่อต้องนับว่าใช้ไม่ได้ ไม่ถูกส่งให้ผู้ซื้อ"""
+    leaky = _stored(bank_name=_SIX_DIGITS_IN_ONE_RUN[0])
+    assert bt.parse_stored(leaky).state is bt.BankTransferState.UNUSABLE

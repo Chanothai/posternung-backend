@@ -679,7 +679,7 @@ def test_end_of_input_is_a_precheck_error_not_a_traceback(
 
     monkeypatch.setattr("builtins.input", _eof)
     monkeypatch.setattr(ops.getpass, "getpass", _eof)
-    with pytest.raises(PrecheckError):
+    with pytest.raises(PrecheckError, match="stdin ปิด"):
         getattr(ops.TtyPrompter(), method)("x")
 
 
@@ -841,7 +841,8 @@ async def test_the_dry_run_reports_how_many_orders_are_looking_at_the_account(
 
     assert await _run(db_session, _args(actor=actor)) == 0
     assert (
-        f"ออร์เดอร์ที่กำลังเห็นบัญชีตอนนี้ : {baseline + 2}" in capsys.readouterr().out
+        f"ออร์เดอร์ที่กำลังเห็นบัญชี ณ {NOW.isoformat()} : {baseline + 2}"
+        in capsys.readouterr().out
     )
 
 
@@ -918,7 +919,13 @@ def test_production_refuses_when_the_key_file_cannot_be_used(
         )
     else:
         monkeypatch.setenv("OPS_TOTP_SECRET_PATH", str(_secret_file(tmp_path, "  ")))
-    with pytest.raises(PrecheckError) as exc:
+    expected = {
+        "no_env": "OPS_TOTP_SECRET_PATH ไม่ได้ตั้ง",
+        "missing_file": "ไม่พบไฟล์ secret ของ TOTP",
+        "group_readable": "group/other",
+        "empty": "ไฟล์ secret ของ TOTP ว่าง",
+    }[case]
+    with pytest.raises(PrecheckError, match=expected) as exc:
         ops.derive_fingerprint_key("production")
     assert "JBSWY3DPEHPK3PXP" not in str(exc.value)
 
@@ -1126,10 +1133,13 @@ async def test_a_failed_commit_is_audited_by_exception_type_only(
 
     assert rc == 1
     records = _lines(audit)
-    assert [r["phase"] for r in records] == ["intent", "failed"]
+    # error จากตัว commit = ไม่ทราบสถานะ DB → phase แยกจาก `failed`
+    assert [r["phase"] for r in records] == ["intent", "commit_unknown"]
     assert records[-1]["error"] == "RuntimeError"
     assert set(records[-1]) == AUDIT_KEYS | {"error"}
     out = capsys.readouterr()
+    assert "ไม่ทราบผล" in out.err and "dry-run" in out.err
+    assert "ล้มเหลว" not in out.err  # ห้ามบอกว่าล้มเหลวเฉย ๆ
     for blob in (audit.read_text(encoding="utf-8"), out.out, out.err):
         assert "secret detail" not in blob and FAKE_A_ACCOUNT_NAME not in blob
     _assert_no_full_numbers(audit.read_text(encoding="utf-8"), out.out, out.err)
@@ -1199,7 +1209,7 @@ async def test_a_real_database_error_never_prints_the_full_number_or_the_account
 
     out = capsys.readouterr()
     assert rc == 1
-    assert "🔴 ล้มเหลว: IntegrityError" in out.err
+    assert "🔴 ล้มเหลว (ยังไม่ได้เขียน DB): IntegrityError" in out.err
     raw_audit = audit.read_text(encoding="utf-8")
     records = _lines(audit)
     assert [r["phase"] for r in records] == ["intent", "failed"]
@@ -1244,7 +1254,9 @@ def _fresh_totp(audit_dir: Path) -> None:
 async def test_lane_passes_gate_door_zero_for_production(
     db_session: AsyncSession,
 ) -> None:
-    with pytest.raises(PrecheckError) as exc:
+    with pytest.raises(
+        PrecheckError, match="ไม่พบบัญชีตามอีเมลที่ระบุใน --actor"
+    ) as exc:
         await gate.production_gate(
             db_session,
             argparse.Namespace(actor="nobody@example.test", commit=False),
@@ -1435,7 +1447,7 @@ async def test_production_wrong_totp_is_refused_after_the_values_were_typed_and_
     before = await _row(db_session)
     monkeypatch.setattr(gate.getpass, "getpass", lambda prompt="": "000000")
 
-    with pytest.raises(PrecheckError):
+    with pytest.raises(PrecheckError, match="รหัส TOTP ไม่ถูกต้อง"):
         await _run(
             db_session,
             _args(actor=admin, target="production", audit_log=audit),
@@ -1488,7 +1500,12 @@ async def test_production_refuses_before_any_write_when_the_fingerprint_key_cann
     else:
         secret.chmod(stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
 
-    with pytest.raises(PrecheckError):
+    expected = {
+        "no_env": "OPS_TOTP_SECRET_PATH ไม่ได้ตั้ง",
+        "missing_file": "ไม่พบไฟล์ secret ของ TOTP",
+        "group_readable": "group/other",
+    }[case]
+    with pytest.raises(PrecheckError, match=expected):
         await _run(
             db_session,
             _args(
@@ -1565,7 +1582,7 @@ async def test_commit_stage_with_the_full_number_inside_the_error_leaks_nothing(
     rc = await _run(db_session, _args(actor=actor, commit=True, audit_log=audit))
 
     out = capsys.readouterr()
-    assert rc == 1 and "🔴 ล้มเหลว:" in out.err
+    assert rc == 1 and "🔴 ล้มเหลว (ยังไม่ได้เขียน DB):" in out.err
     raw_audit = audit.read_text(encoding="utf-8")
     assert [r["phase"] for r in _lines(audit)] == ["intent", "failed"]
     for blob in (out.out, out.err, raw_audit):
@@ -1672,3 +1689,270 @@ async def test_read_stage_failure_propagates_unprinted_and_unaudited_to_main(
     out = capsys.readouterr()
     _assert_no_full_numbers(out.out, out.err)
     assert not audit.exists()
+
+
+# --------------------------------------------------------------------------
+# M-2 — error ที่จังหวะ commit อาจเกิดหลัง DB commit แล้ว
+# --------------------------------------------------------------------------
+
+
+async def test_a_raise_after_a_real_commit_is_unknown_not_failed_and_the_dry_run_check_works(
+    db_session: AsyncSession, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """commit จริงสำเร็จแล้วค่อย raise (การเชื่อมต่อหลุดก่อนตอบ) — ต้องไม่บอกว่า "ล้มเหลว"
+    และคำแนะนำ "รัน dry-run ด้วยค่าเดิม" ต้องได้ผล "ไม่มีอะไรเปลี่ยน" จริง"""
+    actor = await _an_actor(db_session)
+    audit = tmp_path / "a.jsonl"
+    real_commit = db_session.commit
+
+    async def _commit_then_drop():
+        await real_commit()
+        raise ConnectionResetError("connection lost after commit")
+
+    monkeypatch.setattr(db_session, "commit", _commit_then_drop)
+    rc = await _run(db_session, _args(actor=actor, commit=True, audit_log=audit))
+    monkeypatch.undo()
+
+    assert rc == 1
+    out = capsys.readouterr()
+    assert "ไม่ทราบผล" in out.err and "ConnectionResetError" in out.err
+    assert "ล้มเหลว" not in out.err and "ยังไม่ได้เขียน DB" not in out.err
+    assert [r["phase"] for r in _lines(audit)] == ["intent", "commit_unknown"]
+    assert _lines(audit)[-1]["error"] == "ConnectionResetError"
+    assert (await _row(db_session))["value"] == _stored(typed())  # เขียนแล้วจริง
+
+    capsys.readouterr()
+    assert (
+        await _run(db_session, _args(actor=actor)) == 0
+    )  # ตามคำแนะนำ: dry-run ด้วยค่าเดิม
+    assert "ไม่มีอะไรเปลี่ยน" in capsys.readouterr().out
+
+
+async def test_an_error_before_the_commit_call_is_failed_and_says_nothing_was_written(
+    db_session: AsyncSession, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    actor = await _an_actor(db_session)
+    audit = tmp_path / "a.jsonl"
+    before = await _row(db_session)
+
+    async def _boom(*_a, **_k):
+        raise RuntimeError("write failed")
+
+    monkeypatch.setattr(repo, "set_bank_transfer_raw", _boom)
+    rc = await _run(db_session, _args(actor=actor, commit=True, audit_log=audit))
+
+    assert rc == 1
+    assert [r["phase"] for r in _lines(audit)] == ["intent", "failed"]
+    err = capsys.readouterr().err
+    assert "ยังไม่ได้เขียน DB" in err and "ไม่ทราบผล" not in err
+    assert await _row(db_session) == before
+
+
+def test_readme_has_the_section_the_unknown_commit_message_points_to() -> None:
+    readme = Path(ops.__file__).with_name("README.md").read_text(encoding="utf-8")
+    assert '### ถ้าขึ้น "commit ไม่ทราบผล"' in readme
+
+
+# --------------------------------------------------------------------------
+# M-4 · M-6 · L-2 · L-3 · L-6
+# --------------------------------------------------------------------------
+
+
+async def test_production_plan_hash_changes_when_the_secret_file_content_changes(
+    db_session, monkeypatch, tmp_path, capsys
+) -> None:
+    """🔴 mutant: `derive_fingerprint_key("dev")` ใน dispatch → hash ไม่ขึ้นกับ secret → เทสนี้ต้องแดง"""
+    admin, audit, backup_ref, audit_dir = await _production_env(
+        db_session, monkeypatch, tmp_path
+    )
+    common = dict(
+        actor=admin, target="production", audit_log=audit, backup_ref=str(backup_ref)
+    )
+    first = await _dry_hash(
+        db_session, capsys, prompter=ScriptedPrompter(PROD_VALUES), **common
+    )
+
+    secret = Path(__import__("os").environ["OPS_TOTP_SECRET_PATH"])
+    new_secret = "MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43UOV3HHZLO"
+    secret.chmod(0o600)
+    secret.write_text(new_secret, encoding="utf-8")
+    secret.chmod(0o400)
+    from scripts import _totp
+
+    monkeypatch.setattr(
+        gate.getpass, "getpass", lambda prompt="": _totp.totp(new_secret, at=NOW)
+    )
+    _fresh_totp(audit_dir)
+    second = await _dry_hash(
+        db_session, capsys, prompter=ScriptedPrompter(PROD_VALUES), **common
+    )
+
+    assert first != second
+
+
+async def test_production_hash_is_not_the_dev_key_hash(
+    db_session, monkeypatch, tmp_path, capsys
+) -> None:
+    """การคำนวณ production ต้องใช้กุญแจ production — ไม่ใช่กุญแจคงที่ของ dev/sit"""
+    admin, audit, backup_ref, _ = await _production_env(
+        db_session, monkeypatch, tmp_path
+    )
+    prod = await _dry_hash(
+        db_session,
+        capsys,
+        prompter=ScriptedPrompter(PROD_VALUES),
+        actor=admin,
+        target="production",
+        audit_log=audit,
+        backup_ref=str(backup_ref),
+    )
+    row = await _row(db_session)
+    seeing = await order_service.count_orders_showing_payment_destination(
+        db_session, at=NOW
+    )
+    dev_key = ops.derive_fingerprint_key("dev")
+    plan = (
+        ops.LANE,
+        SET,
+        ops.fingerprint(dev_key, row["value"]),
+        ops.fingerprint(dev_key, _stored(PROD_VALUES)),
+        row["updated_at"].isoformat(),
+        seeing,
+    )
+    assert prod != gate.plan_digest(b"", repr(plan))
+
+
+@pytest.mark.parametrize("commit", [False, True])
+async def test_the_order_count_and_clock_are_printed_before_the_gate_without_fingerprints(
+    db_session, monkeypatch, tmp_path, capsys, commit: bool
+) -> None:
+    """M-6 — ทั้ง dry-run และ commit · hash ผูกจำนวนนี้ ผู้รันต้องเทียบสองรอบได้ก่อนด่านถามอะไร"""
+    admin, audit, backup_ref, audit_dir = await _production_env(
+        db_session, monkeypatch, tmp_path
+    )
+    common = dict(
+        actor=admin, target="production", audit_log=audit, backup_ref=str(backup_ref)
+    )
+    digest = await _dry_hash(
+        db_session, capsys, prompter=ScriptedPrompter(PROD_VALUES), **common
+    )
+    seeing = await order_service.count_orders_showing_payment_destination(
+        db_session, at=NOW
+    )
+    seen_before_gate: list[str] = []
+    real_gate = gate.production_gate
+
+    async def _spy(*a, **k):
+        seen_before_gate.append(capsys.readouterr().out)
+        return await real_gate(*a, **k)
+
+    monkeypatch.setattr(gate, "production_gate", _spy)
+    _fresh_totp(audit_dir)
+    args = _args(commit=True, plan_hash=digest, **common) if commit else _args(**common)
+    assert await _run(db_session, args, ScriptedPrompter(PROD_VALUES)) == 0
+
+    (before,) = seen_before_gate
+    assert f"ออร์เดอร์ที่กำลังเห็นบัญชี ณ {NOW.isoformat()} : {seeing}" in before
+    assert not re.search(r"[0-9a-f]{32,}", before)  # ไม่มี hash/ลายนิ้วมือก่อนด่าน
+    _assert_no_full_numbers(before)
+
+
+async def test_a_row_whose_clock_moved_but_whose_value_did_not_is_refused_after_the_lock(
+    db_session: AsyncSession, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """L-2 — ครึ่ง `updated_at` ของการตรวจซ้ำ (ค่าเท่าเดิม แต่มีคนแตะแถวหลังเราอ่านแผน)"""
+    actor = await _an_actor(db_session)
+    audit = tmp_path / "a.jsonl"
+    real_read = repo.get_bank_transfer_row
+
+    async def _touch_after_plan(session, *, for_update: bool = False):
+        row = await real_read(session, for_update=for_update)
+        if not for_update:
+            await session.execute(
+                text(
+                    "UPDATE platform_settings SET updated_at = updated_at + interval '1 minute' "
+                    "WHERE key = :k"
+                ),
+                {"k": repo.BANK_TRANSFER_KEY},
+            )
+        return row
+
+    monkeypatch.setattr(repo, "get_bank_transfer_row", _touch_after_plan)
+    seen, conn, spy = _platform_settings_statements(db_session)
+    try:
+        rc = await _run(db_session, _args(actor=actor, commit=True, audit_log=audit))
+    finally:
+        event.remove(conn, "before_cursor_execute", spy)
+
+    assert rc == 1
+    assert "เปลี่ยนไประหว่างรอบนี้" in capsys.readouterr().err
+    assert "LOCK" in seen and "UPDATE" not in seen[seen.index("LOCK") :]
+    assert [r["phase"] for r in _lines(audit)] == ["intent", "failed"]
+
+
+@pytest.mark.parametrize("target", ["dev", "sit"])
+async def test_actor_checks_apply_to_a_dry_run_on_dev_and_sit(
+    db_session: AsyncSession, capsys, target: str
+) -> None:
+    """L-3 — dry-run ก็ต้องผ่านด่าน actor (ไม่ใช่เฉพาะ --commit)"""
+    not_admin = User(email=f"n-{uuid.uuid4().hex[:8]}@example.test", is_verified=True)
+    db_session.add(not_admin)
+    await db_session.flush()
+    before = await _row(db_session)
+
+    rc = await _run(db_session, _args(actor=not_admin, target=target))
+    err = capsys.readouterr()
+    assert rc == 1 and "ปฏิเสธ" in err.err and "plan-hash" not in err.out
+
+    rc = await _run(db_session, _args(actor="ghost@example.test", target=target))
+    assert rc == 1 and "ไม่พบบัญชี" in capsys.readouterr().err
+
+    admin = await _an_actor(db_session)
+    assert await _run(db_session, _args(actor=admin, target=target)) == 0
+    assert await _row(db_session) == before
+
+
+def _run_main(monkeypatch, capfd, exc: BaseException) -> tuple[int, str]:
+    monkeypatch.setattr(
+        sys, "argv", ["x", SET, "--actor", "a@example.test", "--target", "dev"]
+    )
+    monkeypatch.setattr(ops, "_load_env", lambda target: None)
+    monkeypatch.setattr(ops, "assert_target", lambda url, target: TARGET_LABEL)
+    monkeypatch.setenv(
+        "DATABASE_URL", "postgresql+asyncpg://u:p@localhost/poster_nung_test"
+    )
+
+    async def _fail(args, target_label, *, now):
+        raise exc
+
+    monkeypatch.setattr(ops, "run", _fail)
+    rc = ops.main()
+    return rc, capfd.readouterr().err
+
+
+def test_main_does_not_call_a_file_permission_error_a_database_connection_error(
+    monkeypatch, capfd
+) -> None:
+    rc, err = _run_main(monkeypatch, capfd, PermissionError("audit dir"))
+    assert rc == 1
+    assert (
+        "PermissionError" in err and "ไฟล์" in err and "ต่อ database ไม่ได้" not in err
+    )
+
+
+def test_main_reports_a_database_error_without_claiming_the_connection_failed(
+    monkeypatch, capfd
+) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    rc, err = _run_main(
+        monkeypatch, capfd, OperationalError("stmt", {}, Exception("x"))
+    )
+    assert rc == 1
+    assert "OperationalError" in err and "ต่อ database ไม่ได้" not in err
+    assert "intent" in err and "README" in err  # บอกให้ดู audit หลังพิมพ์ค่าสำเร็จ
+
+
+def test_main_labels_an_unexpected_error_as_unexpected(monkeypatch, capfd) -> None:
+    rc, err = _run_main(monkeypatch, capfd, KeyError("k"))
+    assert rc == 1 and "ไม่คาดคิด" in err and "KeyError" in err

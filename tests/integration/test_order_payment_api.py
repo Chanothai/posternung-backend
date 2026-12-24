@@ -353,3 +353,24 @@ async def test_no_account_number_reaches_any_log_record_at_debug(
     assert FAKE_A_ACCOUNT_NO not in rendered
     assert FAKE_A_ACCOUNT_NAME not in rendered
     assert FAKE_A_BANK_NAME not in rendered
+
+
+async def test_total_amount_is_the_grand_total_including_shipping_not_the_item_price(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """M-5 — ยอดที่ผู้ซื้อต้องโอนคือ `total_amount` (ของ + ค่าส่ง) · fixture เดิมค่าส่ง 0 จึงแยกสองค่าไม่ออก"""
+    from decimal import Decimal
+
+    await _configured(db_session)
+    me, order = await _order(db_session)
+    order.shipping_fee = Decimal("120.00")
+    order.total_amount = order.item_price + order.shipping_fee
+    order.seller_payout_amount = order.total_amount - order.commission_amount
+    await db_session.flush()
+    assert order.item_price != order.total_amount  # control: สองค่าต่างกันจริง
+
+    res = await client.get(_url(order.id), headers=_auth(me))
+
+    assert res.status_code == 200
+    assert res.json()["total_amount"] == "4620.00"
+    assert res.json()["total_amount"] != f"{order.item_price:.2f}"

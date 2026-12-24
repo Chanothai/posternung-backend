@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import re
 import sys
 from pathlib import Path
@@ -88,6 +89,30 @@ def bound_string_literals(
                     and _is_str(value)
                 ):
                     found.append((key.value, value.value))
+        elif isinstance(node, (ast.Tuple, ast.List)) and len(node.elts) == 2:
+            # ("account_no", "1234567890") — คู่ชื่อ/ค่า (เช่น parametrize, dict(items))
+            first, second = node.elts
+            if (
+                _is_str(first)
+                and _hit(first.value)
+                and _is_str(second)
+                and not _hit(
+                    second.value
+                )  # รายชื่อฟิลด์ ("account_no", "promptpay_id") ไม่ใช่คู่ชื่อ/ค่า
+            ):
+                found.append((first.value, second.value))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            # JSON ทั้งก้อนในสตริง: '{"account_no": "1234567890", ...}'
+            stripped = node.value.lstrip()
+            if stripped.startswith("{"):
+                try:
+                    blob = json.loads(stripped)
+                except ValueError:
+                    blob = None
+                if isinstance(blob, dict):
+                    for key, value in blob.items():
+                        if isinstance(value, str) and _hit(key):
+                            found.append((key, value))
         elif isinstance(node, ast.Assign):
             for target in node.targets:
                 name = _target_name(target)
@@ -109,9 +134,16 @@ def bound_string_literals(
     return found
 
 
+# ไฟล์นี้เอง: ข้อมูลทดสอบของตัวสแกน (เลขไม่ซ้ำโดยตั้งใจ ใน JSON/tuple ที่ตัวสแกนต้องจับได้) ไม่ใช่ fixture —
+# ยกเว้นเฉพาะไฟล์นี้ไฟล์เดียว และ `test_the_scan_exempts_only_this_one_file` ล็อกว่าไม่ลามไปไฟล์อื่น
+SELF = Path(__file__).resolve()
+
+
 def _offenders(files: list[Path]) -> list[str]:
     bad: list[str] = []
     for path in files:
+        if path.resolve() == SELF:
+            continue
         source = path.read_text(encoding="utf-8")
         for name, value in bound_string_literals(source, NUMBER_NAMES, suffix=True):
             if not is_repeated_digit(value):
@@ -458,3 +490,37 @@ def test_the_detector_also_sees_prefixed_uppercase_constants_when_suffix_matchin
     assert bound_string_literals(source, NUMBER_NAMES, suffix=True) == [
         ("FAKE_B_ACCOUNT_NO", "1234567890")
     ]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'x = ("account_no", "1234567890")',
+        'x = ["promptpay_id", "0812345678"]',
+        """x = '{"bank_name": "b", "account_no": "1234567890"}'""",
+        """x = '{"promptpay_id": "0812345678"}'""",
+    ],
+)
+def test_the_detector_sees_name_value_pairs_and_whole_json_blobs(source: str) -> None:
+    """L-4 — เส้นทางที่ keyword/dict/assign ไม่ครอบ · 🔴 mutation: ถอด branch นี้ทิ้ง → ทั้งสี่ต้องแดง"""
+    hits = bound_string_literals(source, NUMBER_NAMES, suffix=True)
+    assert len(hits) == 1 and not is_repeated_digit(hits[0][1])
+
+
+def test_the_detector_ignores_pairs_and_blobs_that_are_not_account_fields() -> None:
+    source = 'a = ("order_no", "1234567890")\nb = \'{"order_no": "1234567890"}\'\nc = ("account_no", x)'
+    assert bound_string_literals(source, NUMBER_NAMES, suffix=True) == []
+
+
+def test_the_name_field_is_also_caught_inside_a_json_blob() -> None:
+    source = """x = '{"account_name": "นายสมชาย"}'"""
+    assert bound_string_literals(source, NAME_NAMES) == [("account_name", "นายสมชาย")]
+
+
+def test_the_scan_exempts_only_this_one_file() -> None:
+    files = _py_files("tests") + _py_files("scripts")
+    exempt = [p for p in files if p.resolve() == SELF]
+    assert exempt == [Path(__file__).resolve()]
+    # ยกเว้นแล้วไม่ได้แปลว่าตัวสแกนตาบอด: ไฟล์นี้ถ้าไม่ยกเว้นมี offender จริง (พิสูจน์ว่าข้อมูลทดสอบถูกจับ)
+    hits = bound_string_literals(SELF.read_text("utf-8"), NUMBER_NAMES, suffix=True)
+    assert [v for _, v in hits if not is_repeated_digit(v)]

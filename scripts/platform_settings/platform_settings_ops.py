@@ -234,6 +234,9 @@ async def dispatch(
     seeing = await order_service.count_orders_showing_payment_destination(
         session, at=now
     )
+    # 🔴 พิมพ์จำนวนและเวลาที่นับ **ก่อนเข้า gate** ทั้ง dry-run และ commit — plan-hash ผูกจำนวนนี้ (มติ ADR)
+    # ถ้า hash ไม่ตรงผู้รันเทียบสองบรรทัดนี้ของสองรอบได้ว่า "พิมพ์ผิด" หรือ "จำนวนขยับ" (ไม่พิมพ์เลขเต็ม/ลายนิ้วมือ)
+    print(f"ออร์เดอร์ที่กำลังเห็นบัญชี ณ {now.isoformat()} : {seeing}")
     # ลายนิ้วมือ (HMAC) ของค่าเดิมและค่าใหม่ + นาฬิกาของแถว + จำนวนออร์เดอร์ที่เห็นบัญชี (A11-D5)
     plan = (
         LANE,
@@ -280,7 +283,6 @@ async def dispatch(
     new_name = new_value.account_name if new_value else None
     account_name_changed = old_name != new_name
     print(f"ชื่อบัญชี : {'เปลี่ยน' if account_name_changed else 'ไม่เปลี่ยน'}")
-    print(f"ออร์เดอร์ที่กำลังเห็นบัญชีตอนนี้ : {seeing}")
     print(f"actor_user_id (attribution ไม่ใช่ authentication) : {actor_user_id}")
     print(f"plan-hash : {digest}")
 
@@ -320,6 +322,7 @@ async def dispatch(
         print(f"เขียน audit ไม่สำเร็จ ({exc}) — ไม่แตะ DB", file=sys.stderr)
         return 1
 
+    commit_started = False
     try:
         locked = await platform_setting_repository.get_bank_transfer_row(
             session, for_update=True
@@ -331,6 +334,9 @@ async def dispatch(
         await platform_setting_repository.set_bank_transfer_raw(
             session, new_raw, updated_by=actor_user_id
         )
+        commit_started = (
+            True  # จากบรรทัดนี้ error อาจเกิดหลัง DB commit แล้ว — สถานะ DB ไม่ทราบ
+        )
         await session.commit()
     except Exception as exc:
         # 🔴 พิมพ์ได้แค่ชื่อชนิด — ข้อความของ driver ฝัง "Failing row contains (...)" ซึ่งมีเลขเต็ม
@@ -340,16 +346,30 @@ async def dispatch(
             await session.rollback()
         except Exception:  # noqa: BLE001
             pass
+        # 🔴 error ก่อนเรียก commit = ไม่ได้เขียนแน่ (`failed`) · error จากตัว commit = ไม่ทราบ
+        # (`commit_unknown`) — อาจ commit สำเร็จแล้วแต่การเชื่อมต่อหลุดก่อนตอบ จะบอกว่า "ล้มเหลว" เฉย ๆ ไม่ได้
+        phase = "commit_unknown" if commit_started else "failed"
         try:
             append_audit_line(
-                audit_path, {"phase": "failed", **record, "error": type(exc).__name__}
+                audit_path, {"phase": phase, **record, "error": type(exc).__name__}
             )
         except AuditWriteFailed:
             pass
         if isinstance(exc, PrecheckError):
             print(f"🔴 ปฏิเสธ: {exc}", file=sys.stderr)
+        elif commit_started:
+            print(
+                f"🔴 commit ไม่ทราบผล ({type(exc).__name__}) — DB อาจเขียนแล้วหรือยังไม่เขียน "
+                "ห้ามเดาและห้ามรันซ้ำทันที · เช็กโดยรัน dry-run (ไม่ใส่ --commit) ด้วยค่าเดิมที่เพิ่งพิมพ์: "
+                'ขึ้น "ไม่มีอะไรเปลี่ยน" = เขียนแล้ว (audit ไม่มีบรรทัด committed — ทำตาม '
+                "scripts/platform_settings/README.md หัวข้อ \"ถ้าขึ้น 'commit ไม่ทราบผล'\") · "
+                "ขึ้น plan-hash ปกติ = ยังไม่ได้เขียน รันขั้น commit ใหม่ได้",
+                file=sys.stderr,
+            )
         else:
-            print(f"🔴 ล้มเหลว: {type(exc).__name__}", file=sys.stderr)
+            print(
+                f"🔴 ล้มเหลว (ยังไม่ได้เขียน DB): {type(exc).__name__}", file=sys.stderr
+            )
         return 1
 
     try:
@@ -442,22 +462,33 @@ def main() -> int:
         print(f"precheck ไม่ผ่าน: {exc}", file=sys.stderr)
         return 1
     except OSError as exc:
-        # ชื่อชนิดเท่านั้น (ConnectionRefusedError ฯลฯ) — ข้อความของ OSError ไม่รับประกันว่าไม่มีค่า
-        print(
-            f"ต่อ database ไม่ได้ (target={args.target}): {type(exc).__name__}",
-            file=sys.stderr,
-        )
+        # ชื่อชนิดเท่านั้น (ข้อความของ OSError ไม่รับประกันว่าไม่มีค่า) · แยกไฟล์/สิทธิ์ออกจากเครือข่าย
+        # เพราะ audit-log หรือไฟล์ secret ที่เปิดไม่ได้ไม่ใช่ "ต่อ database ไม่ได้"
+        if isinstance(exc, (PermissionError, FileNotFoundError, IsADirectoryError)):
+            print(
+                f"เข้าถึงไฟล์/ไดเรกทอรีไม่ได้ ({type(exc).__name__}) — ตรวจสิทธิ์และ path ของ "
+                "--audit-log / ไฟล์ secret",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"ติดต่อระบบ/เครือข่ายไม่ได้ (target={args.target}): {type(exc).__name__}",
+                file=sys.stderr,
+            )
         return 1
     except (PostgresError, SQLAlchemyError) as exc:
+        # error จาก DB อาจเกิดตอนต่อ ตอนอ่าน หรือหลังพิมพ์ค่าสำเร็จแล้ว — ไม่เหมารวมว่าต่อไม่ได้
         print(
-            f"ต่อ database ไม่ได้ (target={args.target}): {type(exc).__name__}",
+            f"ฐานข้อมูลตอบ error ({type(exc).__name__}) — ต่อไม่ได้หรือคำสั่งล้มระหว่างทาง · "
+            "ถ้าใส่ --audit-log ให้ตรวจ: มีบรรทัด intent ล่าสุดโดยไม่มีบรรทัดจบ "
+            "(committed / failed / commit_unknown) = ทำตาม scripts/platform_settings/README.md",
             file=sys.stderr,
         )
         return 1
     except Exception as exc:  # noqa: BLE001
         # 🔴 ชั้นสุดท้าย: ไม่ปล่อย traceback หลุดออกไป — ข้อความ exception ใด ๆ อาจฝังค่าที่เพิ่งพิมพ์
         # (เลขเต็มอยู่ในแผนก่อนถึงขั้นเขียน) · พิมพ์ได้แค่ชื่อชนิดเหมือนทุกจุดของ lane นี้
-        print(f"ล้มเหลว: {type(exc).__name__}", file=sys.stderr)
+        print(f"ล้มเหลวที่ไม่คาดคิด ({type(exc).__name__})", file=sys.stderr)
         return 1
 
 

@@ -98,6 +98,26 @@ def is_repeated_digit(digits: str) -> bool:
     return digits.isascii() and digits.isdigit() and len(set(digits)) == 1
 
 
+NAME_MAX_DIGIT_RUN = 5  # ปี พ.ศ. 4 หลักผ่าน · 6 หลักต่อเนื่องขึ้นไปดูเหมือนเลขบัญชี
+
+
+def _longest_digit_run(text: str) -> int:
+    """ความยาวของเลขที่ต่อเนื่องกันมากที่สุด — นับข้ามช่องว่างและขีด (ทุกชนิด Pd) และรวมเลขทุกอักษร
+    (ไทย อารบิกตะวันออก เต็มความกว้าง ฯลฯ = หมวด Nd) เพราะ `1234-567 890` ก็คือเลขบัญชี
+    """
+    best = run = 0
+    for ch in text:
+        category = unicodedata.category(ch)
+        if category == "Nd":
+            run += 1
+            best = max(best, run)
+        elif ch == " " or category == "Pd":
+            continue
+        else:
+            run = 0
+    return best
+
+
 def _text(label: str, raw: object, limit: int, problems: list[str]) -> str:
     if not isinstance(raw, str):
         problems.append(f"{label}: ต้องเป็นข้อความ")
@@ -121,6 +141,13 @@ def _text(label: str, raw: object, limit: int, problems: list[str]) -> str:
         problems.append(f"{label}: ต้องไม่ว่าง")
     elif len(text) > limit:
         problems.append(f"{label}: ยาวเกิน {limit} ตัวอักษร")
+    elif _longest_digit_run(text) > NAME_MAX_DIGIT_RUN:
+        # ไม่ echo ค่า — ช่องชื่อสะท้อนจอตอนพิมพ์ แต่สรุป stdout/audit/DB ต้องไม่มีเลขบัญชีหลุดมาทางนี้
+        problems.append(
+            f"{label}: มีตัวเลขต่อเนื่องเกิน {NAME_MAX_DIGIT_RUN} หลัก "
+            "(ดูเหมือนเลขบัญชี — ใส่ที่ช่องเลขบัญชี)"
+        )
+        return ""
     return text
 
 
