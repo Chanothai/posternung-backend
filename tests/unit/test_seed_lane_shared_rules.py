@@ -39,6 +39,7 @@ from pathlib import Path
 import pytest
 
 from scripts.orders import order_ops as order_ops_mod
+from scripts.platform_settings import platform_settings_ops as platform_settings_ops_mod
 from scripts.admins import admin_ops as admin_ops_mod
 from scripts.sellers import seller_ops as seller_ops_mod
 from scripts.seed import _shared
@@ -333,6 +334,7 @@ SEED_DIR = Path(_shared.__file__).resolve().parent
 ORDERS_DIR = SEED_DIR.parent / "orders"
 SELLERS_DIR = SEED_DIR.parent / "sellers"
 ADMINS_DIR = SEED_DIR.parent / "admins"
+PLATFORM_SETTINGS_DIR = SEED_DIR.parent / "platform_settings"
 # ทุกไฟล์ที่คนอ่านแล้วก๊อปคำสั่งไปรัน — สคริปต์ทุกตัวใน `scripts/seed/` + `scripts/orders/` + README
 DOC_SOURCES = (
     tuple(sorted(SEED_DIR.glob("*.py")))
@@ -345,6 +347,9 @@ DOC_SOURCES = (
     # ‹เพิ่ม INF-55 · A7-D2› `scripts/admins/` — ตัวอย่างคำสั่งต้องก๊อปแล้วรันไม่ผ่านเหมือนกัน
     + tuple(sorted(ADMINS_DIR.glob("*.py")))
     + (ADMINS_DIR / "README.md",)
+    # ‹เพิ่ม INF-46 · ADR-0015 A11-D2› `scripts/platform_settings/` — ตัวอย่างคำสั่งต้องก๊อปแล้วรันไม่ผ่านเหมือนกัน
+    + tuple(sorted(PLATFORM_SETTINGS_DIR.glob("*.py")))
+    + (PLATFORM_SETTINGS_DIR / "README.md",)
 )
 
 
@@ -757,6 +762,8 @@ TARGET_GUARD_LANES = (
     seller_ops_mod,
     # ‹เพิ่ม INF-55 · ADR-0015 A7-D2› `scripts/admins/admin_ops.py` — lane "admin"
     admin_ops_mod,
+    # ‹เพิ่ม INF-46 · ADR-0015 A11-D2› `scripts/platform_settings/platform_settings_ops.py` — lane "bank_transfer"
+    platform_settings_ops_mod,
     # ‹เพิ่ม INF-52 · ADR-0015 A8-D5› `scripts/seed/create_entry.py` — เส้นที่ 9 · lane "create"
     create_mod,
 )
@@ -976,6 +983,7 @@ def test_every_script_that_offers_target_is_in_TARGET_GUARD_LANES() -> None:
     orders_dir = seed_dir.parent / "orders"
     sellers_dir = seed_dir.parent / "sellers"
     admins_dir = seed_dir.parent / "admins"
+    platform_settings_dir = seed_dir.parent / "platform_settings"
 
     def _declares_target(path: Path) -> bool:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -992,6 +1000,7 @@ def test_every_script_that_offers_target_is_in_TARGET_GUARD_LANES() -> None:
     candidates = sorted(seed_dir.glob("*.py")) + sorted(orders_dir.glob("*.py"))
     candidates += sorted(sellers_dir.glob("*.py"))
     candidates += sorted(admins_dir.glob("*.py"))
+    candidates += sorted(platform_settings_dir.glob("*.py"))
     with_target = {p.stem for p in candidates if _declares_target(p)}
     # `apply_suggestions` มี `--target` เหมือนกันแต่เรียก `assert_target_database()`
     # (ชั้นแรกล้วน ๆ) เพราะเป็นเจ้าของด่านชั้นแรกเอง — ADR-0015 D8 เพิ่มชั้นที่สอง
