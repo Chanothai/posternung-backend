@@ -763,7 +763,7 @@
             "title": "Poster Id"
           },
           "status": {
-            "$ref": "#/components/schemas/app__schemas__order__OrderStatus"
+            "$ref": "#/components/schemas/OrderStatus"
           },
           "total_amount": {
             "type": "string",
@@ -899,7 +899,7 @@
             "title": "Order No"
           },
           "status": {
-            "$ref": "#/components/schemas/app__models__enums__OrderStatus"
+            "$ref": "#/components/schemas/OrderStatus"
           },
           "total_amount": {
             "type": "string",
@@ -963,7 +963,7 @@
             "title": "Poster Id"
           },
           "status": {
-            "$ref": "#/components/schemas/app__schemas__order__OrderStatus"
+            "$ref": "#/components/schemas/OrderStatus"
           },
           "item_price": {
             "type": "string",
@@ -1005,6 +1005,20 @@
         ],
         "title": "OrderResponse",
         "description": "🔴 ไม่มีข้อมูลส่วนบุคคลแม้แต่ฟิลด์เดียวโดยตั้งใจ (ADR-0020 D5 ชั้น ก) — ที่อยู่\nที่เพิ่งส่งมาไม่ถูกส่งกลับ ห้ามเพิ่มฟิลด์ที่อยู่เข้ามาที่นี่ (มีเทส closed-world ล็อกไว้)"
+      },
+      "OrderStatus": {
+        "type": "string",
+        "enum": [
+          "AWAITING_PAYMENT",
+          "PAYMENT_REVIEW",
+          "AWAITING_SHIPMENT",
+          "SHIPPED",
+          "COMPLETED",
+          "CANCELLED",
+          "DISPUTED",
+          "REFUNDED"
+        ],
+        "title": "OrderStatus"
       },
       "PaginatedOrderList": {
         "properties": {
@@ -1810,35 +1824,6 @@
           "NO_REFERENCE_FOUND"
         ],
         "title": "VerificationStatus"
-      },
-      "app__models__enums__OrderStatus": {
-        "type": "string",
-        "enum": [
-          "AWAITING_PAYMENT",
-          "PAYMENT_REVIEW",
-          "AWAITING_SHIPMENT",
-          "SHIPPED",
-          "COMPLETED",
-          "CANCELLED",
-          "DISPUTED",
-          "REFUNDED"
-        ],
-        "title": "OrderStatus",
-        "description": "ADR-0028 D4 — เครื่องที่สองของ state machine (เครื่องแรกคือ `PosterStatus`)\n\n🔴 สถานะปลายทางคือ `COMPLETED` · `CANCELLED` · `REFUNDED` เท่านั้น — ออกจากสามตัวนี้ไม่ได้"
-      },
-      "app__schemas__order__OrderStatus": {
-        "type": "string",
-        "enum": [
-          "AWAITING_PAYMENT",
-          "PAYMENT_REVIEW",
-          "AWAITING_SHIPMENT",
-          "SHIPPED",
-          "COMPLETED",
-          "CANCELLED",
-          "DISPUTED",
-          "REFUNDED"
-        ],
-        "title": "OrderStatus"
       }
     },
     "securitySchemes": {

@@ -10,7 +10,7 @@ from decimal import Decimal
 
 from pydantic import BaseModel, Field
 
-from app.models.enums import OrderStatus
+from app.schemas.order import OrderStatus
 
 
 class BankTransferDetails(BaseModel):
