@@ -334,9 +334,8 @@ async def dispatch(
         await platform_setting_repository.set_bank_transfer_raw(
             session, new_raw, updated_by=actor_user_id
         )
-        commit_started = (
-            True  # จากบรรทัดนี้ error อาจเกิดหลัง DB commit แล้ว — สถานะ DB ไม่ทราบ
-        )
+        # จากบรรทัดถัดไป error อาจเกิดหลัง DB commit แล้ว — สถานะ DB ไม่ทราบ
+        commit_started = True
         await session.commit()
     except Exception as exc:
         # 🔴 พิมพ์ได้แค่ชื่อชนิด — ข้อความของ driver ฝัง "Failing row contains (...)" ซึ่งมีเลขเต็ม
