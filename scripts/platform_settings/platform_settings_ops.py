@@ -335,7 +335,11 @@ async def dispatch(
     except Exception as exc:
         # 🔴 พิมพ์ได้แค่ชื่อชนิด — ข้อความของ driver ฝัง "Failing row contains (...)" ซึ่งมีเลขเต็ม
         # (`hide_parameters` ไม่แตะ `str(exc.orig)` — project-gotchas §6)
-        await session.rollback()
+        # rollback ล้มซ้ำต้องไม่ลาก traceback ที่ chain ข้อความเดิม (มีเลขเต็ม) ออกไป
+        try:
+            await session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
         try:
             append_audit_line(
                 audit_path, {"phase": "failed", **record, "error": type(exc).__name__}
@@ -438,13 +442,22 @@ def main() -> int:
         print(f"precheck ไม่ผ่าน: {exc}", file=sys.stderr)
         return 1
     except OSError as exc:
-        print(f"ต่อ database ไม่ได้ (target={args.target}): {exc}", file=sys.stderr)
+        # ชื่อชนิดเท่านั้น (ConnectionRefusedError ฯลฯ) — ข้อความของ OSError ไม่รับประกันว่าไม่มีค่า
+        print(
+            f"ต่อ database ไม่ได้ (target={args.target}): {type(exc).__name__}",
+            file=sys.stderr,
+        )
         return 1
     except (PostgresError, SQLAlchemyError) as exc:
         print(
             f"ต่อ database ไม่ได้ (target={args.target}): {type(exc).__name__}",
             file=sys.stderr,
         )
+        return 1
+    except Exception as exc:  # noqa: BLE001
+        # 🔴 ชั้นสุดท้าย: ไม่ปล่อย traceback หลุดออกไป — ข้อความ exception ใด ๆ อาจฝังค่าที่เพิ่งพิมพ์
+        # (เลขเต็มอยู่ในแผนก่อนถึงขั้นเขียน) · พิมพ์ได้แค่ชื่อชนิดเหมือนทุกจุดของ lane นี้
+        print(f"ล้มเหลว: {type(exc).__name__}", file=sys.stderr)
         return 1
 
 

@@ -110,14 +110,17 @@ rm /opt/posternung-ops/backups/<ไฟล์จากขั้น 1>
 ลงไฟล์ `.jsonl` เอง** — audit ต้องเป็นสิ่งที่สคริปต์เขียนเท่านั้น
 
 1. ยืนยันว่าแถวเปลี่ยนจริง โดย**ไม่พิมพ์ค่า** — heredoc + read-only ตาม `scripts/seed/README.md` §7.3 ข้อ 6
-   (ห้ามฝัง SQL ใน `sh -c '…'` · `-i` ไม่ใช่ `-it`):
-   ```bash
-   docker exec -i posternung-production-db sh -c \
-     'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -v ON_ERROR_STOP=1' <<'SQL'
-   SET default_transaction_read_only = on;
-   SELECT key, value <> '' AS is_set, updated_by, updated_at FROM platform_settings WHERE key = 'bank_transfer';
-   SQL
-   ```
+   (ห้ามฝัง SQL ใน `sh -c '…'` · `-i` ไม่ใช่ `-it`) · 🔴 บล็อกข้างล่างอยู่ชิดซ้าย**โดยตั้งใจ** —
+   ตัวปิด `SQL` ต้องอยู่ต้นบรรทัด ถ้าย่อหน้า heredoc จะไม่จบเมื่อก๊อปจากไฟล์ดิบ:
+
+```bash
+docker exec -i posternung-production-db sh -c \
+  'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -v ON_ERROR_STOP=1' <<'SQL'
+SET default_transaction_read_only = on;
+SELECT key, value <> '' AS is_set, updated_by, updated_at FROM platform_settings WHERE key = 'bank_transfer';
+SQL
+```
+
 2. บันทึกเหตุการณ์ในไฟล์ของรอบนั้นใต้ `posternung-workspace/docs/status/lots/`
    (ทรงเดียวกับ `lot1-production.md` — ตั้งชื่อเช่น `inf-46-bank-transfer-production.md`): บรรทัด `intent`
    ล่าสุดของ `platform-settings.jsonl` (`plan_hash` · `ran_at` · `after`) + ผล query ข้อ 1 + ข้อความ error ที่ขึ้น ·
