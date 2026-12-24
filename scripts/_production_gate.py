@@ -11,7 +11,8 @@
 * **A3-D3** — ด่าน 8 ข้อของ `production_gate()` ด้านล่าง (บังคับทั้ง dry-run และ commit
   เว้นข้อที่ระบุว่า "commit เท่านั้น")
 * **A3-D4** — (A6-D1: เพิ่ม `"seller"` · A7-D1 / INF-55: เพิ่ม `"admin"` · A8-D1 / INF-52:
-  เพิ่ม `"split"` และ `"create"` · A10-D1 / INF-59: เพิ่ม `"photo"`) `PRODUCTION_LANES` เป็นรายการปิด — เส้นที่ไม่อยู่ในนี้ถูกปฏิเสธ **ที่นี่**
+  เพิ่ม `"split"` และ `"create"` · A10-D1 / INF-59: เพิ่ม `"photo"` · A11-D1 / INF-46: เพิ่ม
+  `"bank_transfer"`) `PRODUCTION_LANES` เป็นรายการปิด — เส้นที่ไม่อยู่ในนี้ถูกปฏิเสธ **ที่นี่**
   ไม่ใช่ `if target == "production"` กระจายอยู่ 7 ไฟล์
 * **A3-D5** — วิธีรันบน production จริง (bind-mount 5 จุด) — ดู
   `docker-compose.production.yml` + `scripts/seed/README.md` §production
@@ -58,7 +59,16 @@ PRODUCTION_ENV_FILE = ".env.production"
 # A3-D4 — รายการปิด: เพิ่มเส้นใหม่ = แก้ ADR-0015 (Amendment ของตัวเอง) + AC ของเส้นนั้น
 # ก่อนเพิ่มชื่อเข้ามา ห้ามเพิ่มเงียบ ๆ
 PRODUCTION_LANES = frozenset(
-    {"manual", "correction", "seller", "admin", "split", "create", "photo"}
+    {
+        "manual",
+        "correction",
+        "seller",
+        "admin",
+        "split",
+        "create",
+        "photo",
+        "bank_transfer",
+    }
 )
 
 # ด่าน ⑦ — pg_dump custom format (`-Fc`) เริ่มไฟล์ด้วย magic bytes นี้เสมอ
