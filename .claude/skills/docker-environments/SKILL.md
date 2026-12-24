@@ -311,7 +311,7 @@ UI (required reviewer) — **ห้ามพยายามข้ามหรื
   (ก่อน 27 ต.ค. production ชี้ `media-sit` = bucket ของ SIT) · SIT ยังเป็น `media-sit.posternung.com`
 - **`.env.production` มีแค่ `MEDIA_BASE_URL` — ไม่มี `R2_*`** (A1-D2) · app อ่านรูปผ่าน URL เท่านั้น
   ไม่ได้เขียน bucket · ตรวจได้ด้วย `docker exec posternung-production-app printenv | grep -c '^R2_'` ต้องได้ `0`
-  · lane photo บน production ต้อง mount credential แยก ไม่ใช่เติมลงไฟล์นี้ (workspace `BL-153`)
+  · lane photo อัปรูปจากเครื่องผู้ดูแล credential ไม่ขึ้น host เลย (ADR-0015 A10 · `scripts/seed/README.md` §เส้นที่ 8)
 - **เปลี่ยน `MEDIA_BASE_URL` = แก้ไฟล์บน host แล้ว re-run job `deploy-production` ของ release ที่ deploy อยู่**
   (job `scp` ไฟล์ใหม่มาทุก attempt → `compose up -d` recreate app) · `docker restart` **ไม่พอ** เพราะ env
   อ่านตอน create · ลำดับเต็ม (backup → sed → diff → re-run → ตรวจ · ROLLBACK แยก section) อยู่ใน workspace
