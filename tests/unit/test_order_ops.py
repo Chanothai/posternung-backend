@@ -852,3 +852,51 @@ def test_sqlalchemy_wrapped_error_never_echoes_credentials(
     assert rc == 1
     assert "leaked_user_abc" not in text
     assert "SQLAlchemyError" in text
+
+
+# ‹SCR-08 สไลซ์ A เศษข้อ 5› สาขา OSError / DB error ต้องชี้ไปดู audit ก่อนรันซ้ำ
+# เหมือน catch-all — error เหล่านี้เกิดได้หลัง audit `intent` ถูกเขียนไปแล้ว
+_AUDIT_HINT = "ตรวจไฟล์ audit ก่อนรันซ้ำ"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(OSError("Connection refused"), id="network-oserror"),
+        pytest.param(PermissionError("denied"), id="file-oserror"),
+    ],
+)
+def test_oserror_branches_point_at_the_audit_log_before_a_rerun(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: OSError,
+) -> None:
+    async def _raise(_args, _target_label, *, now) -> int:
+        raise error
+
+    monkeypatch.setattr(order_ops, "_load_env", lambda _target: None)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
+    monkeypatch.setattr(order_ops, "run", _raise)
+    monkeypatch.setattr(sys, "argv", _main_argv())
+
+    assert order_ops.main() == 1
+    err = capsys.readouterr().err
+    assert _AUDIT_HINT in err and "scripts/orders/README.md" in err
+
+
+def test_database_error_branch_points_at_the_audit_log_before_a_rerun(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sqlalchemy.exc import SQLAlchemyError
+
+    async def _raise(_args, _target_label, *, now) -> int:
+        raise SQLAlchemyError("boom")
+
+    monkeypatch.setattr(order_ops, "_load_env", lambda _target: None)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
+    monkeypatch.setattr(order_ops, "run", _raise)
+    monkeypatch.setattr(sys, "argv", _main_argv())
+
+    assert order_ops.main() == 1
+    err = capsys.readouterr().err
+    assert _AUDIT_HINT in err and "scripts/orders/README.md" in err

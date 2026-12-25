@@ -32,3 +32,9 @@ def reserve_rate_limit_key(request: Request) -> str:
     if user_id:
         return str(user_id)
     return get_remote_address(request)
+
+
+# เส้นแจ้งโอน (ADR-0035 A12-D5) — คีย์ราย `user_id` เหมือนเส้น reserve ทุกประการ (เหตุผล CGNAT
+# เดียวกัน · ADR-0037 D6) ใช้ตัวเดียวกัน ไม่เขียนกติกาคีย์ชุดที่สอง · ตั้งชื่อแยกไว้เพื่อให้
+# เทสพิสูจน์ได้ว่า *เส้นนี้* ผูกกับคีย์ราย user จริง
+payment_claim_rate_limit_key = reserve_rate_limit_key

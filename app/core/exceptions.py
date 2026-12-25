@@ -321,6 +321,18 @@ class ReserveRateLimited(AppError):
     message = "คุณจองถี่เกินไป กรุณารอสักครู่"
 
 
+class PaymentClaimRateLimited(AppError):
+    """429 ของเส้น `POST /orders/{order_id}/payment/claim` — ADR-0035 A12-D5 · ADR-0037 D3
+
+    ทรงเดียวกับ `ReserveRateLimited`: raise ผ่าน slowapi เท่านั้น (`error_message=` ตอน decorate)
+    ไม่มี call site ตรง — ขึ้นทะเบียนไว้ให้ catalog ครบ
+    """
+
+    status_code = 429
+    error_code = "PAYMENT_CLAIM_RATE_LIMITED"
+    message = "คุณกดถี่เกินไป กรุณารอสักครู่"
+
+
 class BankStatementNotChecked(AppError):
     """`verify_payment()` ปฏิเสธเพราะ `bank_statement_checked` ยังเป็น `false`
 

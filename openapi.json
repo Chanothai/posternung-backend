@@ -575,6 +575,55 @@
         }
       }
     },
+    "/api/v1/orders/{order_id}/payment/claim": {
+      "post": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Claim Order Payment",
+        "description": "ADR-0035 A12 (SCR-08) — ผู้ซื้อแจ้งว่าโอนแล้ว · **ไม่มี request body** (ไม่รับยอด/เวลา/สลิป)\n\n🔴 `no-store` เสมอ — คำตอบอาจมีข้อมูลชำระเงิน · เวลามาจากนาฬิกา server เท่านั้น",
+        "operationId": "claim_order_payment_api_v1_orders__order_id__payment_claim_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderPaymentResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "tags": [
@@ -922,6 +971,27 @@
             "type": "boolean",
             "title": "Is Payment Overdue"
           },
+          "payment_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PaymentStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cancellation_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancellation Reason"
+          },
           "bank_transfer": {
             "anyOf": [
               {
@@ -941,6 +1011,8 @@
           "total_amount",
           "payment_due_at",
           "is_payment_overdue",
+          "payment_status",
+          "cancellation_reason",
           "bank_transfer"
         ],
         "title": "OrderPaymentResponse"

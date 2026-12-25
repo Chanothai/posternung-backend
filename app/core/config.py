@@ -63,6 +63,21 @@ class Settings(BaseSettings):
             f"{self.RESERVE_RATE_LIMIT_PER_HOUR}/hour"
         )
 
+    # ---- Rate limit ของเส้นแจ้งโอน (ADR-0035 A12-D5 · ADR-0037 D3/D6) ----
+    # 🔴 บ้านเดียวของตัวเลขนี้ ‹ห้ามก๊อปไปที่ decorator หรือเทส› · คีย์ราย `user_id` ไม่ใช่ IP
+    # · เหตุผลที่ rate limit กัน "รัว" ไม่ได้กัน "ล็อกค้าง" อ่านที่ comment ของ `RESERVE_*` ข้างบน
+    # (เส้นนี้กดซ้ำได้ผลเดิมอยู่แล้ว ตัวนับจึงกันแค่การยิงรัว ไม่ได้กันความถูกต้อง)
+    PAYMENT_CLAIM_RATE_LIMIT_PER_MINUTE: int = 5
+    PAYMENT_CLAIM_RATE_LIMIT_PER_HOUR: int = 20
+
+    @property
+    def payment_claim_rate_limit(self) -> str:
+        """สตริงอัตราที่ `slowapi` กิน — สองเพดานคั่นด้วย `;` ต้องผ่านทั้งคู่."""
+        return (
+            f"{self.PAYMENT_CLAIM_RATE_LIMIT_PER_MINUTE}/minute;"
+            f"{self.PAYMENT_CLAIM_RATE_LIMIT_PER_HOUR}/hour"
+        )
+
     # ---- Media (ADR-0006) ----
     # CDN/โดเมนสำหรับประกอบ URL รูปจาก poster_images.storage_key (ดู app/core/media.py)
     # ไม่ใช่ secret แต่ required — misconfig ต้อง fail fast ตอน boot ไม่ใช่ส่ง URL พังเงียบๆ

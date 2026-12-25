@@ -726,6 +726,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# ข้อความต่อท้ายของสาขา OSError / DB error ใน `main()` — error เหล่านี้เกิดได้หลังที่ `run()`
+# เขียน audit `intent` ไปแล้ว (เช่น เครือข่ายหลุดระหว่าง commit) ⇒ ต้องชี้ไปดู audit ก่อนรันซ้ำ
+# เหมือน catch-all ด้านล่าง (ห้ามรันซ้ำจนกว่าจะรู้ว่า DB เขียนหรือยัง)
+_CHECK_AUDIT_BEFORE_RERUN = (
+    " — ถ้าใส่ --commit ให้ตรวจไฟล์ audit ก่อนรันซ้ำ: มีบรรทัด intent ล่าสุดโดยไม่มีบรรทัดจบ "
+    "(committed / failed / commit_unknown) = ทำตาม scripts/orders/README.md"
+)
+
+
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
@@ -783,12 +792,13 @@ def main() -> int:
         if isinstance(exc, (PermissionError, FileNotFoundError, IsADirectoryError)):
             print(
                 f"เข้าถึงไฟล์/ไดเรกทอรีไม่ได้ ({type(exc).__name__}) — ตรวจสิทธิ์และ path ของ "
-                "--audit-log / --backup-ref / ไฟล์ secret",
+                "--audit-log / --backup-ref / ไฟล์ secret" + _CHECK_AUDIT_BEFORE_RERUN,
                 file=sys.stderr,
             )
         else:
             print(
-                f"ติดต่อระบบ/เครือข่ายไม่ได้ (target={args.target}): {type(exc).__name__}",
+                f"ติดต่อระบบ/เครือข่ายไม่ได้ (target={args.target}): {type(exc).__name__}"
+                + _CHECK_AUDIT_BEFORE_RERUN,
                 file=sys.stderr,
             )
         return 1
@@ -800,7 +810,8 @@ def main() -> int:
         # username/connection string ปนอยู่ — พิมพ์แค่ชื่อ exception (ทรงเดียวกับ
         # `make_manual_sheet.py:271-284`)
         print(
-            f"ต่อ database ไม่ได้ (target={args.target}): {type(exc).__name__}",
+            f"ต่อ database ไม่ได้ (target={args.target}): {type(exc).__name__}"
+            + _CHECK_AUDIT_BEFORE_RERUN,
             file=sys.stderr,
         )
         return 1

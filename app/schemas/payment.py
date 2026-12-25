@@ -1,4 +1,5 @@
-"""Response ของ `GET /orders/{order_id}/payment` (ADR-0035 A11-D3 · INF-46)
+"""Response ของ `GET /orders/{order_id}/payment` และ `POST /orders/{order_id}/payment/claim`
+(ADR-0035 A11-D3 · A12-D4 · INF-46 · SCR-08)
 
 🔴 ห้ามเพิ่มฟิลด์ — มีเทส closed-world ของ key ทั้งสองชั้นล็อกไว้ · ทุกฟิลด์ required ตรงกับ contract
 (`bank_transfer` เป็น nullable ไม่ใช่ optional) · ไม่มีฟิลด์ระบุวิธีจ่ายโดยตั้งใจ (ADR-0029 A2-D5)
@@ -14,7 +15,7 @@ from app.core.bank_transfer import (
     PROMPTPAY_PHONE_PATTERN,
     PROMPTPAY_REFERENCE_PATTERN,
 )
-from app.schemas.order import OrderStatus
+from app.schemas.order import OrderStatus, PaymentStatus
 
 # รูป PromptPay มาจาก `app/core/bank_transfer.py` ที่เดียว (ตัวตรวจที่ lane กับตัวอ่านใช้) —
 # ได้ `^(0[0-9]{9}|[0-9]{15})$` ตรงกับ contract · มีเทสผูกว่าสตริงนี้ตรงกับสัญญาและกับตัวตรวจ
@@ -39,4 +40,8 @@ class OrderPaymentResponse(BaseModel):
     total_amount: Decimal
     payment_due_at: datetime | None
     is_payment_overdue: bool
+    # ความหมายเดียวกับ `OrderListItem.payment_status` / `.cancellation_reason` (A12-D4) —
+    # ค่ามาจากตัวคำนวณเดียวกัน (`order_repository._latest_payment_status()`) ไม่ใช่สูตรชุดที่สอง
+    payment_status: PaymentStatus | None
+    cancellation_reason: str | None
     bank_transfer: BankTransferDetails | None

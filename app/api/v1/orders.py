@@ -13,7 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.limiter import limiter, reserve_rate_limit_key
+from app.core.limiter import (
+    limiter,
+    payment_claim_rate_limit_key,
+    reserve_rate_limit_key,
+)
 from app.models.user import User
 from app.schemas.order import (
     OrderCreateRequest,
@@ -138,3 +142,36 @@ async def get_order_payment(
     return await order_service.get_order_payment(
         session, order_id, current_user.id, at=datetime.now(UTC)
     )
+
+
+@router.post(
+    "/orders/{order_id}/payment/claim",
+    response_model=OrderPaymentResponse,
+    status_code=status.HTTP_200_OK,
+)
+# ADR-0035 A12-D5 — ราย `user_id` ไม่ใช่ IP · อัตราอ่านจาก `settings.payment_claim_rate_limit`
+# ที่เดียว · `scope=` คงที่ด้วยเหตุผลเดียวกับเส้น reserve (path จริงมี order_id ฝัง ⇒ ไม่ตั้ง
+# scope = แต่ละออร์เดอร์ได้ bucket ของตัวเอง ไม่มีวันโดน 429) — ดู comment ที่ `reserve_listing`
+@limiter.shared_limit(
+    settings.payment_claim_rate_limit,
+    scope="payment_claim",
+    key_func=payment_claim_rate_limit_key,
+    error_message="PAYMENT_CLAIM_RATE_LIMITED",
+)
+async def claim_order_payment(
+    order_id: uuid.UUID,
+    request: Request,  # ชื่อต้องเป็น "request" เป๊ะ — slowapi บังคับ
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> OrderPaymentResponse:
+    """ADR-0035 A12 (SCR-08) — ผู้ซื้อแจ้งว่าโอนแล้ว · **ไม่มี request body** (ไม่รับยอด/เวลา/สลิป)
+
+    🔴 `no-store` เสมอ — คำตอบอาจมีข้อมูลชำระเงิน · เวลามาจากนาฬิกา server เท่านั้น
+    """
+    response.headers["Cache-Control"] = "no-store"
+    result = await order_service.claim_payment(
+        session, order_id, current_user.id, at=datetime.now(UTC)
+    )
+    await session.commit()
+    return result
