@@ -23,8 +23,8 @@
 | `complete` | ปิดออร์เดอร์ | `SHIPPED → COMPLETED` + `posters.status → sold` (ผ่านประตูเดียวกัน) |
 
 ทุกเส้น dry-run เป็นค่าเริ่มต้น (ไม่พิมพ์ `--commit` = ไม่เรียก service ไม่แตะ DB เลย)
-`--target sit|dev` เท่านั้น — ไม่มี `production` โดยตั้งใจ (ADR-0015 D8 · ปลดล็อกที่
-`INF-44` AC-1 จุดเดียว)
+`--target dev|sit|production` — **production เปิดแล้ว** ผ่าน `production_gate()` ด่าน ①–⑧ (ADR-0015
+Amendment 12 · `SCR-08`) ดู §production ข้างล่าง · เปิดเฉพาะ 4 เส้นนี้ ไม่มีเส้นยกเลิกออร์เดอร์ (`BL-193`)
 
 ## ข้อจำกัดที่รู้ตัว
 
@@ -51,10 +51,199 @@
 - "จ่ายใหม่ได้อีก 30 นาที" ของ BR-P10 เดิม เปลี่ยนความหมายเป็น "จองและสั่งใหม่ได้"
   ผ่านแอปปกติ — ไม่มีหน้าต่างพิเศษให้ผู้ซื้อคนเดิมอีกแล้ว
 
+## production (SCR-08 · ADR-0015 Amendment 12)
+
+ผ่าน `production_gate()` ด่าน ①–⑧ ทั้งก้อนเหมือนทุก lane — TOTP enroll และรายละเอียดด่านอ่าน
+`scripts/seed/README.md` §7 / §7.1 · บล็อกข้างล่างคือคำสั่งของ lane นี้ที่ก๊อปได้ · ต้องใช้
+**`docker exec -it`** (มี TTY) — `-i` เฉย ๆ ถูกปฏิเสธตั้งใจ · ขั้น 1 · 4 · 5 · 6 รันบน host ตรง ๆ ·
+ขั้น 2 · 3 เข้าคอนเทนเนอร์ app
+
+🔴 **ต้องรู้ก่อนรัน**
+
+- **หนึ่งออร์เดอร์ต้องรันสามครั้ง** (ยืนยัน → ส่ง → ปิด) และ**แต่ละครั้งต้องทำครบขั้น 1–6 ใหม่หมด**:
+  backup ใหม่ · dry-run ใหม่ · TOTP ใหม่สองรหัส (รหัสที่ใช้แล้วใช้ซ้ำไม่ได้) — ไม่มีทางลัด (A12 · รอบนี้ไม่ลดด่าน)
+- **ต้อง deploy release ที่มี lane นี้ขึ้น production ก่อน** — ด่าน ⑧ เทียบ sha ของ `scripts/` กับ image
+  ที่รันอยู่ · **dry-run และ commit ต้องอยู่บน image เดียวกัน (`IMAGE_TAG` เดียวกัน)** · ถ้า deploy คั่นกลาง
+  ระหว่างสองขั้น ให้ทำขั้น 2 ใหม่ (ห้ามเอา plan-hash เก่ามาใช้)
+- **plan-hash ผูกกับแผนทั้งก้อน**: เส้น · ออร์เดอร์ · สถานะเดิม/ใหม่ · แถว `payments` ของออร์เดอร์นั้น
+  (id · สถานะ · เวลาแก้ล่าสุด) · และค่าที่คุณพิมพ์ (`--reason` · `--tracking-no` · `--carrier` · `--at` ·
+  `--bank-statement-checked`) ⇒ **ขั้น 3 ต้องพิมพ์ค่าให้เหมือนขั้น 2 ทุกตัวอักษร** ไม่งั้น "plan-hash ไม่ตรง"
+- หลังล็อก `posters → orders` สคริปต์ตรวจแผนซ้ำอีกรอบ — ถ้าออร์เดอร์หรือแถว payment ขยับระหว่างทาง ปฏิเสธ
+  **ก่อนเขียนอะไร** (audit ปิดด้วย `failed` · error `PrecheckError`) → กลับไปขั้น 2
+- **`--reason` ของ `reject-payment` คือข้อความถึงผู้ซื้อ** — ผู้ซื้ออ่านตรงตัวในแอป (ADR-0035 A7-D2) · เขียนให้สุภาพ
+  บอกว่าทำไมและต้องทำอะไรต่อ · **ห้ามใส่บันทึกภายใน** · และ**ติดต่อผู้ซื้อก่อนกดเสมอ** (§concierge ข้างบน)
+- lane นี้**ไม่พิมพ์และไม่บันทึกชื่อ ที่อยู่ เบอร์โทรของผู้ซื้อ** ทั้ง stdout และ audit — ถ้าต้องดูช่องทางติดต่อ
+  ให้ query `order_shipping_details` เองแบบ read-only นอกสคริปต์ (ขั้น 5 ด้านล่างไม่แตะตารางนั้น)
+- **ไม่มี subcommand ยกเลิกออร์เดอร์ที่ไม่ใช่การปฏิเสธสลิป** (`BL-193` · ยังไม่ทำ)
+
+รันบน production host (`ssh deploy@<prod-host>`) — DB ไม่ publish port:
+
+```bash
+# 1. backup ตารางที่ lane นี้เขียน (ด่าน ⑦) — single-quoted ให้ตัวแปรขยายในคอนเทนเนอร์ db
+# 🔴 dump นี้มีข้อมูลธุรกรรมของผู้ซื้อ (orders · payments) — ต้องลบในขั้น 6 ทุกครั้ง
+docker exec posternung-production-db sh -c \
+  'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+   -t orders -t payments -t posters -t order_status_history -t notification_outbox -t poster_attribute_reviews \
+   -f "/backups/$(date -u +%Y%m%dT%H%M%SZ)-order-ops.dump"'
+```
+
+**ขั้น 2 + 3 — เลือกหนึ่งคู่ตามเส้นที่จะทำ** (dry-run ก่อน แล้ว commit ด้วย plan-hash ที่ dry-run พิมพ์) ·
+`--audit-log` ต้องมีแม้ dry-run (ด่าน ⑥ ตรวจ path) แต่ dry-run ไม่เขียนลงไฟล์ · dry-run ไม่ต้องมี `--backup-ref` ·
+🔴 TOTP รหัสที่ 1 ถูกเผาแล้วหลังขั้น 2 — รอรหัส**ใหม่**จากแอปก่อนขั้น 3 · 🔴 backup ต้องสด ≤ 60 นาที (ด่าน ⑦) ·
+แล้วพิมพ์ `production` ซ้ำที่ prompt ยืนยัน (ด่าน ⑤ · ไม่มี `--yes`)
+
+**ก) ยืนยันเงินเข้า — `verify-payment`** (ยืนยันเมื่อเห็นยอดในบัญชีจริงแล้วเท่านั้น):
+
+```bash
+# 2ก. dry-run
+docker exec -it posternung-production-app \
+  python -m scripts.orders.order_ops verify-payment \
+  --order-no <PN-YYMMDD-NNNN> --actor <อีเมลแอดมิน google> --target production \
+  --at <เวลายืนยัน ISO-8601 พร้อม timezone> --bank-statement-checked \
+  --audit-log /app/var/ops/audit/order-ops.jsonl
+
+# 3ก. commit
+docker exec -it posternung-production-app \
+  python -m scripts.orders.order_ops verify-payment --commit \
+  --order-no <PN-YYMMDD-NNNN> --actor <อีเมลแอดมิน google> --target production \
+  --at <เวลายืนยัน ISO-8601 พร้อม timezone> --bank-statement-checked \
+  --plan-hash <จากขั้น 2ก> \
+  --backup-ref /app/var/ops/backups/<ไฟล์จากขั้น 1> \
+  --audit-log /app/var/ops/audit/order-ops.jsonl
+```
+
+**ข) ปฏิเสธสลิป — `reject-payment`** (= ยกเลิกออร์เดอร์ทันที · ติดต่อผู้ซื้อก่อน · `--reason` คือข้อความถึงผู้ซื้อ):
+
+```bash
+# 2ข. dry-run
+docker exec -it posternung-production-app \
+  python -m scripts.orders.order_ops reject-payment \
+  --order-no <PN-YYMMDD-NNNN> --actor <อีเมลแอดมิน google> --target production \
+  --at <เวลาตัดสิน ISO-8601 พร้อม timezone> --reason "<ข้อความถึงผู้ซื้อ>" \
+  --audit-log /app/var/ops/audit/order-ops.jsonl
+
+# 3ข. commit
+docker exec -it posternung-production-app \
+  python -m scripts.orders.order_ops reject-payment --commit \
+  --order-no <PN-YYMMDD-NNNN> --actor <อีเมลแอดมิน google> --target production \
+  --at <เวลาตัดสิน ISO-8601 พร้อม timezone> --reason "<ข้อความถึงผู้ซื้อ>" \
+  --plan-hash <จากขั้น 2ข> \
+  --backup-ref /app/var/ops/backups/<ไฟล์จากขั้น 1> \
+  --audit-log /app/var/ops/audit/order-ops.jsonl
+```
+
+**ค) กดส่งของแทนผู้ขาย — `ship`** (เลขพัสดุเป็นส่วนของแผน — พิมพ์ให้เหมือนกันสองรอบ):
+
+```bash
+# 2ค. dry-run
+docker exec -it posternung-production-app \
+  python -m scripts.orders.order_ops ship \
+  --order-no <PN-YYMMDD-NNNN> --actor <อีเมลแอดมิน google> --target production \
+  --at <เวลากดส่ง ISO-8601 พร้อม timezone> \
+  --tracking-no <เลขพัสดุ> --carrier <ผู้ให้บริการขนส่ง> \
+  --audit-log /app/var/ops/audit/order-ops.jsonl
+
+# 3ค. commit
+docker exec -it posternung-production-app \
+  python -m scripts.orders.order_ops ship --commit \
+  --order-no <PN-YYMMDD-NNNN> --actor <อีเมลแอดมิน google> --target production \
+  --at <เวลากดส่ง ISO-8601 พร้อม timezone> \
+  --tracking-no <เลขพัสดุ> --carrier <ผู้ให้บริการขนส่ง> \
+  --plan-hash <จากขั้น 2ค> \
+  --backup-ref /app/var/ops/backups/<ไฟล์จากขั้น 1> \
+  --audit-log /app/var/ops/audit/order-ops.jsonl
+```
+
+**ง) ปิดออร์เดอร์ — `complete`** (ปล่อยโปสเตอร์เป็น `sold` — ทำเมื่อพัสดุถึงผู้ซื้อแล้วเท่านั้น):
+
+```bash
+# 2ง. dry-run
+docker exec -it posternung-production-app \
+  python -m scripts.orders.order_ops complete \
+  --order-no <PN-YYMMDD-NNNN> --actor <อีเมลแอดมิน google> --target production \
+  --at <เวลาปิดออร์เดอร์ ISO-8601 พร้อม timezone> \
+  --audit-log /app/var/ops/audit/order-ops.jsonl
+
+# 3ง. commit
+docker exec -it posternung-production-app \
+  python -m scripts.orders.order_ops complete --commit \
+  --order-no <PN-YYMMDD-NNNN> --actor <อีเมลแอดมิน google> --target production \
+  --at <เวลาปิดออร์เดอร์ ISO-8601 พร้อม timezone> \
+  --plan-hash <จากขั้น 2ง> \
+  --backup-ref /app/var/ops/backups/<ไฟล์จากขั้น 1> \
+  --audit-log /app/var/ops/audit/order-ops.jsonl
+```
+
+**ขั้น 4 · 5 · 6 — ตรวจผลแล้วลบ dump** (ใช้ร่วมกันทั้งสี่เส้น):
+
+```bash
+# 4. ตรวจ audit บน host — ต้องเห็นคู่ intent แล้ว committed ที่ plan_hash เดียวกัน (ไม่มีชื่อ/ที่อยู่/เบอร์ผู้ซื้อ)
+tail -2 /opt/posternung-ops/audit/order-ops.jsonl
+
+# 5. ตรวจสถานะจริงใน DB แบบ read-only (heredoc · ไม่ใช่ -it · ตัวปิด SQL ต้องอยู่ต้นบรรทัด)
+# แก้ <PN-YYMMDD-NNNN> ในบล็อกให้เป็นเลขออร์เดอร์ก่อนก๊อป · ผลต้องตรงกับ "สถานะ : A → B" ที่ขั้น 3 พิมพ์
+docker exec -i posternung-production-db sh -c \
+  'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -v ON_ERROR_STOP=1' <<'SQL'
+SET default_transaction_read_only = on;
+SELECT o.order_no, o.status, pm.status AS payment_status, po.status AS poster_status
+  FROM orders o
+  JOIN posters po ON po.id = o.poster_id
+  LEFT JOIN payments pm ON pm.order_id = o.id
+ WHERE o.order_no = '<PN-YYMMDD-NNNN>';
+SQL
+
+# 6. ลบไฟล์ dump ของขั้น 1 ทิ้งหลังตรวจขั้น 4–5 ผ่านแล้ว
+rm /opt/posternung-ops/backups/<ไฟล์จากขั้น 1>
+```
+
+🔴 **ถ้ารอบถูกปฏิเสธหรือเลิกกลางคัน (หลังทำขั้น 1 แล้ว) ต้องลบไฟล์ dump ของขั้น 1 ด้วย** — ไม่ใช่เฉพาะตอนสำเร็จ
+
+ขึ้น "plan-hash ไม่ตรง" ที่ขั้น 3 = พิมพ์ค่าไม่ตรงกับขั้น 2 · หรือสถานะออร์เดอร์/แถว payment ขยับระหว่างสองขั้น
+· หรือ `--at` ต่างกัน → กลับไปขั้น 2 ใหม่ ห้ามเอา hash เก่ามาใช้
+
+ขึ้น "เส้นนี้จะถูกปฏิเสธ: X → Y ไม่อยู่ในตารางกฎ" ที่ dry-run = ออร์เดอร์ไม่ได้อยู่ในสถานะที่เส้นนี้ทำต่อได้
+(เช่น `ship` กับออร์เดอร์ที่ยังไม่ยืนยันเงิน หรือเส้นนี้เพิ่งทำไปแล้ว) — ไม่ต้องใช้ TOTP รอบนั้น
+
+### ถ้าขึ้น "commit ไม่ทราบผล"
+
+แปลว่า error เกิดที่ตัวคำสั่ง commit เอง (เช่น การเชื่อมต่อหลุดก่อน DB ตอบ) — **DB อาจเขียนแล้วหรือยังไม่เขียนก็ได้**
+audit มีบรรทัด `intent` แล้วตามด้วย `commit_unknown` (ไม่ใช่ `failed` — `failed` แปลว่าไม่ได้เขียนแน่)
+**ห้ามเดา และห้ามรันขั้น commit ซ้ำทันที** — เช็กก่อน:
+
+🔴 **audit จบที่ `intent` ไม่มีบรรทัดปิด** (กด Ctrl-C หรือ ssh หลุดระหว่าง commit) = ไม่ทราบผลเหมือนกัน → ทำขั้นตอนเดียวกันนี้
+
+1. ดูสถานะจริงด้วยคำสั่งขั้น 5 (read-only)
+2. สถานะเป็นปลายทางของเส้นนั้นแล้ว (เช่น `AWAITING_SHIPMENT` หลัง `verify-payment`) = DB เขียนแล้ว แต่ audit ไม่มี
+   `committed` → ทำตามหัวข้อ "เขียน DB สำเร็จแล้ว…" ข้างล่างข้อ 2–4 (บันทึกเหตุการณ์ · `known_gaps` · ห้ามเขียน audit เอง)
+3. สถานะยังเป็นเดิม = ยังไม่ได้เขียน → ทำขั้น 1–3 ใหม่ทั้งชุด (backup ใหม่ · dry-run ใหม่ · plan-hash ใหม่)
+
+### ถ้าขึ้น "เขียน DB สำเร็จแล้วแต่เขียน audit 'committed' ไม่สำเร็จ"
+
+**ห้ามรันซ้ำ** (ออร์เดอร์ขยับสถานะแล้ว — รันซ้ำจะถูกปฏิเสธและไม่เติมบรรทัด `committed`) และ **ห้ามเขียนบรรทัด
+`committed` ลงไฟล์ `.jsonl` เอง** — audit ต้องเป็นสิ่งที่สคริปต์เขียนเท่านั้น
+
+1. ยืนยันว่าออร์เดอร์เปลี่ยนจริงด้วยคำสั่งขั้น 5 (read-only · **ไม่พิมพ์ข้อมูลผู้ซื้อ**)
+2. บันทึกเหตุการณ์ในไฟล์ของรอบนั้นใต้ `posternung-workspace/docs/status/lots/`
+   (ทรงเดียวกับ `lot1-production.md` — ตั้งชื่อเช่น `scr-08-order-ops-production.md`): บรรทัด `intent`
+   ล่าสุดของ `order-ops.jsonl` (`plan_hash` · `ran_at` · `from_status` → `to_status`) + ผล query ข้อ 1 + ข้อความ error ที่ขึ้น ·
+   **ห้ามมีชื่อ ที่อยู่ เบอร์โทรของผู้ซื้อ**
+3. เพิ่ม `known_gaps` ของ `SCR-08` ใน `posternung-workspace/docs/screens.yaml` หนึ่งบรรทัดที่ชี้ไปไฟล์ข้อ 2
+   — audit ไม่ครบคู่ = SCR-08 ยังปิดเป็น `done` ไม่ได้
+4. แก้สาเหตุที่เขียน audit ไม่ได้ (ดิสก์เต็ม · สิทธิ์ของ `/opt/posternung-ops/audit`) ก่อนรัน lane ใดอีก
+
+## dev / sit
+
+เหมือนขั้น 2–3 แต่ `--target dev|sit` · ไม่ต้อง TOTP/plan-hash/backup-ref · ไม่เรียก `production_gate()` ·
+`--actor` ต้องเป็นแอดมิน (ไม่บังคับ google เท่านั้น — A12-D6) · `--commit` ยังต้องมี `--audit-log`
+(dry-run ยังพิมพ์ plan-hash เหมือนกัน แต่ไม่มีใครตรวจ) · **`--target sit` ต้องรันข้างในคอนเทนเนอร์ sit**
+(ดู §ข้อจำกัดที่รู้ตัว)
+
 ## audit
 
 `--commit` เขียน audit สองบรรทัดต่อการรันหนึ่งครั้ง (`phase="intent"` ก่อนเรียก
-service · `phase="committed"` หลัง commit สำเร็จ — ล้มเหลวได้ `phase="failed"` พร้อม
-`error=<ชื่อ exception>` เท่านั้น ไม่มี message) ผ่าน `append_audit_line()` ตัวเดียวกับ
+service · `phase="committed"` หลัง commit สำเร็จ — ไม่สำเร็จได้ปิดด้วย `phase="failed"`
+(ไม่ได้เขียน DB แน่ — รวมกรณีตรวจแผนซ้ำหลังล็อกแล้วไม่ตรง) หรือ `phase="commit_unknown"`
+(error มาจากตัว `commit()` เอง — DB อาจเขียนแล้ว) พร้อม `error=<ชื่อ exception>` เท่านั้น ไม่มี message)
+ทุกบรรทัดมี `plan_hash` · `backup_ref` · `image_tag` (สองตัวหลัง = `null` บน dev/sit) ผ่าน `append_audit_line()` ตัวเดียวกับ
 `grant_admin.py` (`scripts/_audit.py`) — **ไม่มี email / DATABASE_URL / password ในบรรทัด
 ไหนเลย**

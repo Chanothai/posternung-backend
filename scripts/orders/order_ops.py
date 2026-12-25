@@ -65,15 +65,15 @@ attribution ไม่ใช่ authentication** ตัวยืนยันต�
 ทั้งก้อนคือ **endpoint ที่มี token** (`SCR-15` · `INF-35` gap2) — ไม่ใช่การเติมด่านใน
 ไฟล์นี้
 
-## `--target production` เปิดที่ argparse แล้ว แต่เส้นนี้ยังถูกปฏิเสธที่ gate (INF-44)
+## `--target production` — เปิดแล้ว (SCR-08 · ADR-0015 Amendment 12)
 
-‹แก้ 2026-09-21 · INF-44 A3-D1› `TARGETS` ย้ายไปประกาศที่ `scripts/_production_gate.py`
-และตอนนี้มี `"production"` — `order_ops.py` รับ `--target production` ผ่านชั้น argparse
-ได้เหมือนเส้นอื่น **แต่ `dispatch()` ปฏิเสธมันทันที** เพราะ `"order_ops"` ยังไม่อยู่ใน
-`PRODUCTION_LANES` ใน `scripts/_production_gate.py` (A3-D4 · A6-D1 · A7-D1) — ถ้อยคำเดิมที่ว่า "ไม่มีอะไร
-ให้แก้ที่นี่" เป็นเท็จแล้ว: `dispatch()` ต้องเรียก `production_gate()` เอง (ดูโค้ดข้างล่าง)
-ไม่ใช่พึ่งด่าน `assert_target()` ตัวเดียวเหมือนก่อนหน้านี้ · การเปิดเส้นนี้จริง = เพิ่ม
-`"order_ops"` เข้า `PRODUCTION_LANES` บรรทัดเดียว พร้อม AC ของตัวเอง (`SCR-08` — OD-5)
+`"order_ops"` อยู่ใน `PRODUCTION_LANES` (`scripts/_production_gate.py`) ทั้งสี่ subcommand
+ผ่าน `production_gate()` ด่าน ①–⑧ ทั้งก้อน · `dispatch()` อ่านออร์เดอร์และแถว `payments`
+**ก่อน**เข้า gate แล้วคิด plan-hash จากแผน (lane · subcommand · ออร์เดอร์ · สถานะเดิม/ใหม่ ·
+payments · ค่าที่ผู้รันพิมพ์) ⇒ `--commit` ต้องมี `--plan-hash` ที่ตรงกับ dry-run และ
+`--backup-ref` สด · หลังล็อก `posters → orders` ตรวจแผนซ้ำ ไม่ตรง = ปฏิเสธก่อนเขียน ·
+dev/sit ใช้ด่านเดิมของ lane (actor `is_admin` · ไม่มี TOTP · A12-D6)
+คำสั่ง production ที่ก๊อปได้อยู่ที่ `scripts/orders/README.md` §production
 
 ## 🔴 `reject-payment` = ยกเลิกออร์เดอร์ ไม่มีหน้าต่างแก้ตัวในระบบอีกแล้ว (A2-D3)
 
@@ -107,7 +107,9 @@ raise หรือ `commit()` ล้ม) → `session.rollback()` + เขีย
 ไม่ได้ ต้องไม่มีผลข้างเคียงเกิดขึ้น")
 
 audit record: `{phase, lane, order_no, order_id, from_status, to_status, actor_user_id,
-at, ran_at, hostname, target}` (+ `error` เฉพาะ `phase="failed"`) — 🔴 **ห้ามมี email /
+at, ran_at, hostname, target, plan_hash, backup_ref, image_tag}` (+ `error` เฉพาะ
+`phase="failed"`/`"commit_unknown"`) · `failed` = ไม่ได้เขียน DB แน่ · `commit_unknown` =
+error มาจากตัว `commit()` เอง (DB อาจเขียนแล้ว — A12-D5 · A11-D4) — 🔴 **ห้ามมี email /
 DATABASE_URL / password ในบรรทัดไหนเลย** (`security-baseline` §2) `ran_at` มาจาก
 ตัวแปร `now` ตัวเดียวกับที่ป้อนด่าน `assert_not_in_the_future`
 """
@@ -130,6 +132,7 @@ if str(REPO_ROOT) not in sys.path:
 
 # 🔴 import ของเดิม ไม่ประกาศเอง — ทรงเดียวกับที่ `sold_entry.py` ทำกับ `manual_entry.py`
 from scripts._audit import AuditWriteFailed, append_audit_line  # noqa: E402
+from scripts._production_gate import plan_digest  # noqa: E402
 from scripts.seed._shared import (  # noqa: E402
     PrecheckError,
     _parse_reviewed_at,
@@ -152,6 +155,61 @@ _LANE_TO_STATUS = {
 }
 
 
+LANE = "order_ops"  # ชื่อ lane ที่ `production_gate()` รู้จัก (A12-D1) — ไม่ใช่ชื่อ subcommand
+
+# หัวข้อใน `scripts/orders/README.md` ที่ข้อความ error ของ lane ชี้ไป — ค่าเดียวที่ทั้งโค้ดและเทส
+# ใช้ (เทสยืนยันว่ามี `### <ค่านี้>` ใน README จริง ไม่ปล่อยให้ข้อความชี้ไปหัวข้อที่ไม่มี)
+README_HEADING_COMMIT_UNKNOWN = 'ถ้าขึ้น "commit ไม่ทราบผล"'
+README_HEADING_COMMITTED_AUDIT_FAILED = (
+    "ถ้าขึ้น \"เขียน DB สำเร็จแล้วแต่เขียน audit 'committed' ไม่สำเร็จ\""
+)
+
+
+def _payments_state(payments) -> tuple[tuple[str, str, str], ...]:
+    """(id · สถานะ · `updated_at`) ของทุกแถว `payments` ของออร์เดอร์ — ส่วนหนึ่งของแผน (A12-D3)
+
+    ไม่มีจำนวนเงิน ไม่มีข้อมูลผู้ซื้อ · เรียงตาม id ให้ผลคงที่
+    """
+    return tuple(
+        sorted((str(p.id), p.status.value, p.updated_at.isoformat()) for p in payments)
+    )
+
+
+def build_plan(
+    args: argparse.Namespace,
+    *,
+    order_id: uuid.UUID,
+    from_status: str,
+    to_status: str,
+    payments_state: tuple[tuple[str, str, str], ...],
+) -> tuple:
+    """แผนของรอบนี้ (A12-D3) — ทุกอย่างที่ถ้าเปลี่ยนแล้วผู้รันต้องได้ดูใหม่
+
+    lane · subcommand · ออร์เดอร์ (id และ order_no) · สถานะเดิม/ใหม่ · แถว payments ที่เกี่ยว ·
+    ค่าที่ผู้รันพิมพ์ (เหตุผล · ขนส่ง · เลขพัสดุ · เวลา · ติ๊กบัญชีธนาคาร) — ค่าเหล่านี้เข้า
+    hash เท่านั้น ไม่ลง stdout/audit (เหตุผลคือข้อความถึงผู้ซื้อ)
+    """
+    return (
+        LANE,
+        args.lane,
+        str(order_id),
+        args.order_no,
+        from_status,
+        to_status,
+        payments_state,
+        getattr(args, "reason", None),
+        getattr(args, "carrier", None),
+        getattr(args, "tracking_no", None),
+        args.at.isoformat(),
+        bool(getattr(args, "bank_statement_checked", False)),
+    )
+
+
+def plan_hash_of(plan: tuple) -> str:
+    """ด่าน ④ ของ lane นี้ = `plan_digest(b"", <แผน>)` (A12-D3 — lane นี้ไม่มีไฟล์ input)"""
+    return plan_digest(b"", repr(plan))
+
+
 def _report(
     *,
     lane: str,
@@ -161,6 +219,7 @@ def _report(
     actor_user_id: uuid.UUID,
     at: datetime,
     target_label: str,
+    plan_hash: str,
     committed: bool,
 ) -> None:
     print()
@@ -173,12 +232,44 @@ def _report(
     # ให้ stdout กับไฟล์ audit พูดภาษาเดียวกัน (มติเจ้าของ GATE 3 · security-baseline §2)
     print(f"actor_user_id (attribution ไม่ใช่ authentication) : {actor_user_id}")
     print(f"at : {at.isoformat()}")
+    print(f"plan-hash : {plan_hash}")
     print()
     if not committed:
         print(
             "DRY-RUN — ไม่ได้เรียก service และไม่ได้เขียนอะไรลง database (ใส่ --commit)"
         )
     print("=" * 72)
+
+
+async def _recheck_after_lock(
+    session,
+    order_id: uuid.UUID,
+    *,
+    from_status: str,
+    payments_state: tuple[tuple[str, str, str], ...],
+) -> None:
+    """A12-D4 — ล็อก `posters → orders` ผ่านประตูของ service แล้วตรวจว่าแผนยังจริงก่อนเขียนอะไร
+
+    ไม่ตรง = `PrecheckError` (ปฏิเสธก่อนเรียก service ที่เขียน) · ข้อความมีแต่สถานะ ไม่มีข้อมูลผู้ซื้อ
+    """
+    from app.repositories import payment_repository
+    from app.services import order_service
+
+    _poster, locked_order = await order_service.lock_poster_then_order(
+        session, order_id
+    )
+    if locked_order.status.value != from_status:
+        raise PrecheckError(
+            f"ออร์เดอร์เปลี่ยนสถานะระหว่างรอบนี้ (แผน {from_status} → ตอนนี้ "
+            f"{locked_order.status.value}) — รัน dry-run ใหม่"
+        )
+    locked_payments = await payment_repository.list_for_order(
+        session, order_id, for_update=True
+    )
+    if _payments_state(locked_payments) != payments_state:
+        raise PrecheckError(
+            "แถวการชำระเงินของออร์เดอร์เปลี่ยนระหว่างรอบนี้ — รัน dry-run ใหม่"
+        )
 
 
 async def dispatch(
@@ -193,17 +284,22 @@ async def dispatch(
     ทรงเดียวกับ `grant_admin.grant()`/`run()` — `run()` เป็นตัวเปิด session จริง
     การผูกกับ `async_session_maker` ตรง ๆ จะทำให้เทสที่ต้องใช้ `db_session` fixture
     (transaction แยกที่ rollback ทิ้งเองตาม `conftest.py`) มองไม่เห็นข้อมูลที่เขียนไว้
+
+    ลำดับ (ADR-0015 A12): อ่านออร์เดอร์+payments → สร้างแผนและ plan-hash → gate (production)
+    หรือ actor `is_admin` (dev/sit) → dry-run จบที่นี่ · commit: audit intent → ล็อกแล้วตรวจแผนซ้ำ
+    → service → commit → audit ปิด (committed / failed / commit_unknown)
     """
     from app.core.exceptions import AppError
     from app.core.state_machine import is_order_transition_allowed
     from app.models.enums import OrderStatus
-    from app.repositories import order_repository
+    from app.repositories import order_repository, payment_repository
     from app.services.order_service import (
         complete_order,
         reject_payment,
         ship_order,
         verify_payment,
     )
+    from scripts import _production_gate
     from scripts._actor import (
         ActorNotAdmin,
         ActorNotFound,
@@ -213,37 +309,9 @@ async def dispatch(
 
     hostname = socket.gethostname()
     to_status = _LANE_TO_STATUS[args.lane]
+    target = getattr(args, "target", "dev")
 
-    if getattr(args, "target", "dev") == "production":
-        # A3-D4 — order_ops ยังไม่อยู่ใน PRODUCTION_LANES (SCR-08 = งานถัดไปที่เปิดเส้นนี้)
-        # ปฏิเสธที่นี่ที่เดียว **ก่อน** แม้แต่จะ lookup actor — ไม่ใช่ if กระจาย 7 ที่
-        from scripts import _production_gate
-
-        await _production_gate.production_gate(
-            session, args, lane="order_ops", plans_digest="", now=now
-        )
-
-    # ‹INF-44 A3-D3 ①› ใช้ `_actor.resolve_admin_actor()` ตัวเดียวกับ `_production_gate`
-    # · ส่ง `require_google_only=(target=="production")` ตรงตามที่ docstring ของ
-    # `_actor.py` เขียนไว้ (critic รอบ 1 L-1 — ของเดิม hardcode `False` ทั้งที่ไฟล์นั้น
-    # อ้างว่าโค้ดส่งตาม target) แม้วันนี้ target=="production" จะไม่มีวันไปถึงบรรทัดนี้
-    # เลย (การ์ดข้างบนปฏิเสธไปก่อนแล้วเสมอ) — ทำให้ตรงกับเอกสารและพร้อมสำหรับ SCR-08
-    # (วันที่ order_ops เข้า PRODUCTION_LANES) โดยไม่ต้องมาแก้บรรทัดนี้อีก
-    require_google_only = getattr(args, "target", "dev") == "production"
-    try:
-        actor = await resolve_admin_actor(
-            session, args.actor, require_google_only=require_google_only
-        )
-    except ActorNotFound:
-        print("ไม่พบบัญชีตามอีเมลที่ระบุใน --actor", file=sys.stderr)
-        return 1
-    except ActorNotAdmin as exc:
-        print(f"{exc} — ปฏิเสธ (OD-3)", file=sys.stderr)
-        return 1
-    except ActorNotGoogleOnly as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-
+    # A12-D3 — อ่านออร์เดอร์ **ก่อน** เข้า gate: plan-hash ผูกกับสถานะจริงของออร์เดอร์
     order = await order_repository.get_by_order_no(session, args.order_no)
     if order is None:
         print(f"ไม่พบคำสั่งซื้อ {args.order_no}", file=sys.stderr)
@@ -264,14 +332,55 @@ async def dispatch(
         )
         return 1
 
+    payments_state = _payments_state(
+        await payment_repository.list_for_order(session, order_id)
+    )
+    plan = build_plan(
+        args,
+        order_id=order_id,
+        from_status=from_status,
+        to_status=to_status,
+        payments_state=payments_state,
+    )
+    digest = plan_hash_of(plan)
+
+    image_tag: str | None = None
+    if target == "production":
+        # ด่าน ①–⑧ ทั้งก้อน (A12-D2) — เส้นที่ไม่อยู่ใน PRODUCTION_LANES ถูกปฏิเสธที่ด่าน 0
+        # actor มาจากผลของ gate ไม่ resolve ซ้ำเอง (A12-D5)
+        gate = await _production_gate.production_gate(
+            session, args, lane=LANE, plans_digest=digest, now=now
+        )
+        actor_user_id = gate.actor_user_id
+        image_tag = gate.image_tag
+    else:
+        # A12-D6 — dev/sit ใช้ด่านเดิมของ lane: actor `is_admin` ไม่บังคับ google ไม่มี TOTP
+        try:
+            actor = await resolve_admin_actor(
+                session, args.actor, require_google_only=False
+            )
+        except ActorNotFound:
+            print("ไม่พบบัญชีตามอีเมลที่ระบุใน --actor", file=sys.stderr)
+            return 1
+        except ActorNotAdmin as exc:
+            print(f"{exc} — ปฏิเสธ (OD-3)", file=sys.stderr)
+            return 1
+        except (
+            ActorNotGoogleOnly
+        ) as exc:  # pragma: no cover — require_google_only=False
+            print(str(exc), file=sys.stderr)
+            return 1
+        actor_user_id = actor.id
+
     _report(
         lane=args.lane,
         order_no=args.order_no,
         from_status=from_status,
         to_status=to_status,
-        actor_user_id=actor.id,
+        actor_user_id=actor_user_id,
         at=args.at,
         target_label=target_label,
+        plan_hash=digest,
         committed=args.commit,
     )
 
@@ -284,11 +393,14 @@ async def dispatch(
         "order_id": str(order_id),
         "from_status": from_status,
         "to_status": to_status,
-        "actor_user_id": str(actor.id),
+        "actor_user_id": str(actor_user_id),
         "at": args.at.isoformat(),
         "ran_at": now.isoformat(),
         "hostname": hostname,
-        "target": args.target,
+        "target": target,
+        "plan_hash": digest,
+        "backup_ref": getattr(args, "backup_ref", None),
+        "image_tag": image_tag,
     }
     audit_path = Path(args.audit_log)
 
@@ -301,12 +413,16 @@ async def dispatch(
         )
         return 1
 
+    commit_started = False
     try:
+        await _recheck_after_lock(
+            session, order_id, from_status=from_status, payments_state=payments_state
+        )
         if args.lane == "verify-payment":
             await verify_payment(
                 session,
                 order_id,
-                actor_user_id=actor.id,
+                actor_user_id=actor_user_id,
                 bank_statement_checked=args.bank_statement_checked,
                 at=args.at,
             )
@@ -314,7 +430,7 @@ async def dispatch(
             await reject_payment(
                 session,
                 order_id,
-                actor_user_id=actor.id,
+                actor_user_id=actor_user_id,
                 reason=args.reason,
                 at=args.at,
             )
@@ -322,33 +438,60 @@ async def dispatch(
             await ship_order(
                 session,
                 order_id,
-                actor_user_id=actor.id,
+                actor_user_id=actor_user_id,
                 tracking_no=args.tracking_no,
                 carrier=args.carrier,
                 at=args.at,
             )
         elif args.lane == "complete":
-            await complete_order(session, order_id, actor_user_id=actor.id, at=args.at)
+            await complete_order(
+                session, order_id, actor_user_id=actor_user_id, at=args.at
+            )
         else:  # pragma: no cover — argparse choices ของ subparsers กันไว้แล้ว
             raise AssertionError(f"lane ไม่รู้จัก: {args.lane}")
 
+        # จากบรรทัดถัดไป error อาจเกิดหลัง DB commit แล้ว — สถานะ DB ไม่ทราบ (A11-D4 / A12-D5)
+        commit_started = True
         await session.commit()
     except Exception as exc:
-        await session.rollback()
+        try:
+            await session.rollback()
+        except Exception:  # noqa: BLE001 — rollback ล้มซ้ำต้องไม่ลาก traceback ออกไป
+            pass
+        # `failed` = ไม่ได้เขียนแน่ · `commit_unknown` = error มาจากตัว commit เอง (อาจเขียนแล้ว)
+        phase = "commit_unknown" if commit_started else "failed"
         try:
             append_audit_line(
-                audit_path,
-                {**record, "phase": "failed", "error": type(exc).__name__},
+                audit_path, {**record, "phase": phase, "error": type(exc).__name__}
             )
         except AuditWriteFailed:
             pass  # DB rollback ไปแล้ว — เขียน audit ไม่ได้ก็ไม่มีอะไรให้ทำต่อ
-        if isinstance(exc, AppError):
+        if commit_started:
+            print(
+                f"🔴 commit ไม่ทราบผล ({type(exc).__name__}) — DB อาจเขียนแล้วหรือยังไม่เขียน "
+                "ห้ามเดาและห้ามรันซ้ำทันที · ทำตาม scripts/orders/README.md "
+                f"หัวข้อ {README_HEADING_COMMIT_UNKNOWN}",
+                file=sys.stderr,
+            )
+        elif isinstance(exc, AppError):
             print(f"🔴 ปฏิเสธ: {exc.message}", file=sys.stderr)
+        elif isinstance(exc, PrecheckError):
+            print(f"🔴 ปฏิเสธ: {exc}", file=sys.stderr)
         else:
             print(f"🔴 ล้มเหลว: {type(exc).__name__}", file=sys.stderr)
         return 1
 
-    append_audit_line(audit_path, {**record, "phase": "committed"})
+    try:
+        append_audit_line(audit_path, {**record, "phase": "committed"})
+    except AuditWriteFailed as exc:
+        print(
+            f"🔴 เขียน DB สำเร็จแล้วแต่เขียน audit 'committed' ไม่สำเร็จ ({exc}) — "
+            "มีบรรทัด intent อยู่แล้ว · ห้ามรันซ้ำ (ออร์เดอร์ขยับสถานะแล้ว) และห้ามเขียนบรรทัด "
+            "'committed' ลงไฟล์เอง · ทำตาม scripts/orders/README.md หัวข้อ "
+            f"{README_HEADING_COMMITTED_AUDIT_FAILED}",
+            file=sys.stderr,
+        )
+        return 1
 
     print(f"\nสำเร็จ: {args.order_no} · {args.lane} · {from_status} → {to_status}")
     return 0
@@ -394,9 +537,9 @@ def build_parser() -> argparse.ArgumentParser:
             "--target",
             choices=TARGETS,
             default="dev",
-            help="ปลายทาง — dev/sit เหมือนเดิม · production ยังไม่เปิดสำหรับเส้นนี้ "
-            f"(ADR-0015 A3-D4 — SCR-08 งานถัดไป) · sit ต้องรันข้างในคอนเทนเนอร์ sit และ "
-            f"DATABASE_URL ต้องตรงกับ {SIT_ENV_FILE} เป๊ะ",
+            help="ปลายทาง — dev/sit ด่านเดิม · production ผ่าน production_gate() ①–⑧ "
+            "ทั้งก้อน (ADR-0015 A12 — ต้องมี TOTP · --plan-hash · --backup-ref) · "
+            f"sit ต้องรันข้างในคอนเทนเนอร์ sit และ DATABASE_URL ต้องตรงกับ {SIT_ENV_FILE} เป๊ะ",
         )
         sp.add_argument(
             "--commit",
@@ -406,7 +549,20 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument(
             "--audit-log",
             metavar="<path>",
-            help="path ของไฟล์ audit แบบ append-only (JSONL) — บังคับเมื่อ --commit",
+            help="path ของไฟล์ audit แบบ append-only (JSONL) — บังคับเมื่อ --commit "
+            "(production: บังคับแม้ dry-run — ด่าน ⑥ ตรวจ path)",
+        )
+        sp.add_argument(
+            "--plan-hash",
+            metavar="<sha256 จาก dry-run>",
+            help="production + --commit เท่านั้น — plan-hash ที่ dry-run รอบล่าสุดพิมพ์ "
+            "(ด่าน ④ · ADR-0015 A12-D3)",
+        )
+        sp.add_argument(
+            "--backup-ref",
+            metavar="<pg_dump -Fc>",
+            help="production + --commit เท่านั้น — ไฟล์ `pg_dump -Fc` สด ≤ 60 นาที ใต้ "
+            "OPS_BACKUP_DIR (ด่าน ⑦)",
         )
 
     verify_payment_parser = subparsers.add_parser(

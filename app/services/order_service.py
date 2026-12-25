@@ -689,6 +689,29 @@ async def apply_order_transition(
 # ผู้เรียกคุม transaction boundary เหมือนฟังก์ชันอื่นทุกตัวในไฟล์นี้
 
 
+async def lock_poster_then_order(
+    session: AsyncSession, order_id: uuid.UUID
+) -> tuple[Poster, Order]:
+    """ล็อก `posters → orders` ตามลำดับเดียวของระบบ (ADR-0033 D3) แล้วคืนทั้งสองแถวที่โหลดใหม่
+
+    **ไม่เขียนสถานะใด ๆ** — เป็นแค่ตัวล็อก · ผู้เรียกที่ต้องการ "ล็อกก่อนแล้วตรวจว่าแผนยังจริง"
+    (`scripts/orders/order_ops.py` · ADR-0015 A12-D4) ใช้ตัวนี้แทนการล็อกเอง
+    เพื่อไม่ให้มีลำดับล็อกที่สองในระบบ
+    """
+    poster_id = await order_repository.get_poster_id(session, order_id)
+    if poster_id is None:
+        raise OrderNotFound()
+
+    poster = await poster_repository.get_for_update(session, poster_id)
+    if poster is None:  # pragma: no cover — FK RESTRICT กันไว้แล้ว
+        raise PosterNotFound()
+
+    order = await order_repository.get_for_update(session, order_id)
+    if order is None:  # pragma: no cover — อ่าน poster_id ของมันได้แปลว่ามีแถว
+        raise OrderNotFound()
+    return poster, order
+
+
 async def _lock_order_and_check_transition(
     session: AsyncSession, order_id: uuid.UUID, *, to_status: OrderStatus
 ) -> tuple[Poster, Order]:
@@ -708,17 +731,7 @@ async def _lock_order_and_check_transition(
     ปลอดภัยเพราะทรานแซกชันเดียวกันถือ lock อยู่แล้ว (ทรงเดียวกับที่
     `apply_listing_transition()` ล็อก poster ซ้ำหลังจากนี้ในเส้น `reject_payment()`)
     """
-    poster_id = await order_repository.get_poster_id(session, order_id)
-    if poster_id is None:
-        raise OrderNotFound()
-
-    poster = await poster_repository.get_for_update(session, poster_id)
-    if poster is None:  # pragma: no cover — FK RESTRICT กันไว้แล้ว
-        raise PosterNotFound()
-
-    order = await order_repository.get_for_update(session, order_id)
-    if order is None:  # pragma: no cover — อ่าน poster_id ของมันได้แปลว่ามีแถว
-        raise OrderNotFound()
+    poster, order = await lock_poster_then_order(session, order_id)
 
     if not is_order_transition_allowed(order.status, to_status):
         raise OrderTransitionNotAllowed(

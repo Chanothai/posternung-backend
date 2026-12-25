@@ -12,8 +12,8 @@
   เว้นข้อที่ระบุว่า "commit เท่านั้น")
 * **A3-D4** — (A6-D1: เพิ่ม `"seller"` · A7-D1 / INF-55: เพิ่ม `"admin"` · A8-D1 / INF-52:
   เพิ่ม `"split"` และ `"create"` · A10-D1 / INF-59: เพิ่ม `"photo"` · A11-D1 / INF-46: เพิ่ม
-  `"bank_transfer"`) `PRODUCTION_LANES` เป็นรายการปิด — เส้นที่ไม่อยู่ในนี้ถูกปฏิเสธ **ที่นี่**
-  ไม่ใช่ `if target == "production"` กระจายอยู่ 7 ไฟล์
+  `"bank_transfer"` · A12-D1 / SCR-08: เพิ่ม `"order_ops"`) `PRODUCTION_LANES` เป็นรายการปิด —
+  เส้นที่ไม่อยู่ในนี้ถูกปฏิเสธ **ที่นี่** ไม่ใช่ `if target == "production"` กระจายอยู่ 7 ไฟล์
 * **A3-D5** — วิธีรันบน production จริง (bind-mount 5 จุด) — ดู
   `docker-compose.production.yml` + `scripts/seed/README.md` §production
 * **A3-D6** — ด่านทั้ง 8 กัน *ความผิดพลาด/อ้างชื่อผิด/laptop-SSH key หลุด* **ไม่กัน**
@@ -68,6 +68,7 @@ PRODUCTION_LANES = frozenset(
         "create",
         "photo",
         "bank_transfer",
+        "order_ops",
     }
 )
 

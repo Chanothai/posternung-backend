@@ -43,3 +43,24 @@ async def get_claimed_for_order(
         .execution_options(populate_existing=True)
     )
     return await session.scalar(stmt)
+
+
+async def list_for_order(
+    session: AsyncSession, order_id: uuid.UUID, *, for_update: bool = False
+) -> list[Payment]:
+    """ทุกแถว `payments` ของออร์เดอร์ — อ่านอย่างเดียว เรียงตาม id ให้ผลคงที่
+
+    ผู้เรียกคือ `scripts/orders/order_ops.py` (ADR-0015 A12-D3/D4): อ่านครั้งแรก
+    ไม่ล็อกเพื่อสร้างแผน · อ่านครั้งที่สอง `for_update=True` **หลัง**ล็อก
+    `posters → orders` เพื่อตรวจว่าแผนยังจริง · `populate_existing=True` เหตุผลเดียวกับ
+    `get_claimed_for_order()` — ไม่งั้นได้ค่าเก่าจาก identity map
+    """
+    stmt = (
+        select(Payment)
+        .where(Payment.order_id == order_id)
+        .order_by(Payment.id)
+        .execution_options(populate_existing=True)
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+    return list((await session.scalars(stmt)).all())

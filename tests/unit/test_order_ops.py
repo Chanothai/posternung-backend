@@ -124,15 +124,14 @@ def test_docstring_states_attribution_not_authentication() -> None:
 
 
 # --------------------------------------------------------------------------
-# --target production — เปิดที่ argparse แล้วตั้งแต่ INF-44 A3-D1 (TARGETS มี
-# "production") แต่ order_ops ยังไม่อยู่ใน PRODUCTION_LANES (A3-D4) → gate ปฏิเสธ
+# --target production — เปิดที่ argparse ตั้งแต่ INF-44 A3-D1 และเปิด lane จริงที่ SCR-08
+# (ADR-0015 A12-D1) — เทสด่านจริงของ lane อยู่ที่ท้ายไฟล์นี้ (§production)
 # --------------------------------------------------------------------------
 
 
 def test_target_production_is_accepted_at_the_argparse_layer() -> None:
-    """🔴 ตรงข้ามกับพฤติกรรมเดิมก่อน INF-44 โดยตั้งใจ — `TARGETS` เป็น object เดียวกับ
-    `manual_entry.TARGETS` (A3-D1) ซึ่งตอนนี้มี "production" ⇒ argparse ต้องไม่ปฏิเสธ
-    ชั้นนี้อีกต่อไป ด่านที่แท้จริงย้ายไปอยู่ที่ `dispatch()` (ดูเทสถัดไป)"""
+    """`TARGETS` เป็น object เดียวกับ `manual_entry.TARGETS` (A3-D1) ซึ่งมี "production" ⇒
+    argparse ไม่ปฏิเสธชั้นนี้ · ด่านที่แท้จริงคือ `production_gate()` ใน `dispatch()`"""
     args = order_ops.build_parser().parse_args(
         [
             "complete",
@@ -147,24 +146,6 @@ def test_target_production_is_accepted_at_the_argparse_layer() -> None:
         ]
     )
     assert args.target == "production"
-
-
-async def test_production_target_is_rejected_by_the_gate_not_by_argparse(
-    db_session: AsyncSession,
-) -> None:
-    """A3-D4 — `"order_ops"` ยังไม่อยู่ใน `PRODUCTION_LANES` (ดูเซตจริงที่ `PRODUCTION_LANES` ใน `scripts/_production_gate.py`)
-    ⇒ `dispatch()` ต้องปฏิเสธที่ด่านที่ 0 ของ `production_gate()` **ก่อน** query actor
-    ใด ๆ เลย (ไม่แตะ DB จริง — พิสูจน์ด้วยการไม่ setup user/admin ใด ๆ ในเทสนี้เลย)
-    """
-    from scripts.seed._shared import PrecheckError
-
-    with pytest.raises(PrecheckError, match="order_ops"):
-        await order_ops.dispatch(
-            db_session,
-            _args(lane="complete", target="production"),
-            "unused-label",
-            now=NOW,
-        )
 
 
 # --------------------------------------------------------------------------
@@ -350,12 +331,15 @@ def test_an_at_without_timezone_is_refused(monkeypatch, capsys) -> None:
 
 
 async def test_an_unknown_actor_email_is_refused_without_opening_a_write(
-    db_session: AsyncSession, tmp_path: Path
+    db_session: AsyncSession, tmp_path: Path, capsys
 ) -> None:
     seller = await _a_seller(db_session)
     poster = await _a_listing(db_session, seller)
     buyer = await _a_user(db_session, "buyer")
     order = await _reserve_and_order(db_session, poster, buyer)
+    # SHIPPED = เส้น `complete` ผ่านตารางกฎ ⇒ ที่ปฏิเสธได้มีแต่ด่าน actor (SCR-08: ด่านตารางกฎ
+    # มาก่อน actor แล้ว — ออร์เดอร์ AWAITING_PAYMENT จะถูกปฏิเสธด้วยด่านอื่นแล้วเทสนี้เขียวหลอก)
+    await _advance_order(db_session, order, actor=buyer, to=OrderStatus.SHIPPED)
 
     args = _args(
         lane="complete",
@@ -368,6 +352,7 @@ async def test_an_unknown_actor_email_is_refused_without_opening_a_write(
 
     assert code == 1
     assert not (tmp_path / "audit.jsonl").exists()
+    assert "ไม่พบบัญชีตามอีเมล" in capsys.readouterr().err
 
 
 async def test_a_non_admin_actor_is_refused(
@@ -377,6 +362,7 @@ async def test_a_non_admin_actor_is_refused(
     poster = await _a_listing(db_session, seller)
     buyer = await _a_user(db_session, "buyer")
     order = await _reserve_and_order(db_session, poster, buyer)
+    await _advance_order(db_session, order, actor=buyer, to=OrderStatus.SHIPPED)
     non_admin = await _a_user(db_session, "not-admin")
 
     args = _args(
@@ -680,10 +666,10 @@ async def test_audit_intent_line_comes_before_the_committed_line(
         assert "postgres" not in line_text.lower()
 
 
-async def test_a_commit_failure_writes_intent_and_failed_but_not_committed_and_the_db_does_not_change(
+async def test_a_commit_failure_writes_intent_and_commit_unknown_but_not_committed_and_the_db_does_not_change(
     db_session: AsyncSession, tmp_path: Path, monkeypatch
 ) -> None:
-    """`session.commit()` ล้ม → `phase="failed"` พร้อม `error=<ชื่อคลาส>` (ไม่มี message)
+    """`session.commit()` ล้ม → `phase="commit_unknown"` พร้อม `error=<ชื่อคลาส>` (ไม่มี message)
     ไม่มี `phase="committed"` และไม่มีอะไรถูกเขียนลง DB จริง
 
     🔴 **ไม่ห่อด้วย `begin_nested()`** — ทดสอบแล้วจริง (ไม่ใช่ทฤษฎี): แม้ห่อ
@@ -727,7 +713,8 @@ async def test_a_commit_failure_writes_intent_and_failed_but_not_committed_and_t
     monkeypatch.undo()
 
     records = _lines(audit_path)
-    assert [r["phase"] for r in records] == ["intent", "failed"]
+    # error จากตัว `commit()` = ไม่ทราบผล (A12-D5 · A11-D4) ไม่ใช่ `failed`
+    assert [r["phase"] for r in records] == ["intent", "commit_unknown"]
     assert records[1]["error"] == "RuntimeError"
     assert "message" not in records[1]
     assert "จำลอง" not in json.dumps(records[1])
