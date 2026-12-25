@@ -269,6 +269,11 @@ def _report(
         print(
             f"การชำระเงิน {status} : ยอดที่ต้องได้รับ (amount_expected) {expected} บาท"
         )
+    if any(row[1] == "CLAIMED" and row[3] != total_amount for row in payments_state):
+        print(
+            "⚠️ ยอดที่ต้องได้รับของแถว CLAIMED ไม่เท่ากับยอดออร์เดอร์ — ข้อมูลผิดปกติ "
+            "(ADR-0033 A3-D1) ตรวจก่อนตัดสินใจ"
+        )
     if lane == "verify-payment":
         claimed = [row[3] for row in payments_state if row[1] == "CLAIMED"]
         print(
@@ -406,6 +411,21 @@ async def dispatch(
         return 1
 
     total_amount = str(order.total_amount)
+    # ADR-0033 A3-D1: ยอดที่ต้องได้รับของแถว CLAIMED = ยอดออร์เดอร์เสมอ — ต่างกัน = ข้อมูลผิดปกติ
+    # verify-payment ปฏิเสธก่อน gate (ผู้รันจะเทียบ statement กับยอดไหนไม่ได้) · reject แค่เตือนบนจอ
+    mismatch = [
+        row[3]
+        for row in payments_state
+        if row[1] == "CLAIMED" and row[3] != total_amount
+    ]
+    if mismatch and args.lane == "verify-payment":
+        print(
+            f"🔴 เส้นนี้จะถูกปฏิเสธ: ยอดออร์เดอร์ (total_amount) {total_amount} บาท ไม่เท่ากับ "
+            f"ยอดที่ต้องได้รับของแถว CLAIMED (amount_expected) {', '.join(mismatch)} บาท — "
+            "ข้อมูลผิดปกติ (ADR-0033 A3-D1 กำหนดให้เท่ากันเสมอ) ห้ามยืนยัน ให้ตรวจข้อมูลก่อน",
+            file=sys.stderr,
+        )
+        return 1
     auto_confirm_due_at = (
         await order_service.compute_auto_confirm_due_at(session, args.at)
         if args.lane == "ship"
@@ -525,7 +545,7 @@ async def dispatch(
                 at=args.at,
             )
         elif args.lane == "ship":
-            await ship_order(
+            shipped = await ship_order(
                 session,
                 order_id,
                 actor_user_id=actor_user_id,
@@ -533,6 +553,13 @@ async def dispatch(
                 carrier=args.carrier,
                 at=args.at,
             )
+            # `ship_order()` อ่าน inspection_period_days เองอีกรอบหลัง recheck — ค่าที่ถูกเขียนต้องเท่ากับ
+            # ค่าที่เห็นบนจอ/ผูกในแผน ไม่ตรง = raise ก่อน commit() (rollback + audit `failed`)
+            if shipped.auto_confirm_due_at != auto_confirm_due_at:
+                raise PrecheckError(
+                    "auto_confirm_due_at ที่ ship_order() เขียนไม่ตรงกับที่เห็นบนจอ "
+                    "(inspection_period_days เปลี่ยนระหว่างทาง) — ไม่ commit · รัน dry-run ใหม่"
+                )
         elif args.lane == "complete":
             await complete_order(
                 session, order_id, actor_user_id=actor_user_id, at=args.at
@@ -780,7 +807,12 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001
         # 🔴 ชั้นสุดท้าย: ไม่ปล่อย traceback หลุดออกไป — ข้อความ exception ใด ๆ อาจฝังค่าที่ไม่ควรเห็น
         # (ทรงเดียวกับ `platform_settings_ops.main()`) · พิมพ์ได้แค่ชื่อชนิด
-        print(f"ล้มเหลวที่ไม่คาดคิด ({type(exc).__name__})", file=sys.stderr)
+        print(
+            f"ล้มเหลวที่ไม่คาดคิด ({type(exc).__name__}) — ถ้าใส่ --commit ให้ตรวจไฟล์ audit ก่อนรันซ้ำ: "
+            "มีบรรทัด intent ล่าสุดโดยไม่มีบรรทัดจบ (committed / failed / commit_unknown) = "
+            "ทำตาม scripts/orders/README.md (ห้ามรันซ้ำจนกว่าจะรู้ว่า DB เขียนหรือยัง)",
+            file=sys.stderr,
+        )
         return 1
 
 

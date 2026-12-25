@@ -128,6 +128,20 @@ async def _history_rows(
     return list(result.scalars().all())
 
 
+def _the_row_to(
+    history: list[OrderStatusHistory], status: OrderStatus
+) -> OrderStatusHistory:
+    """แถวประวัติของการเปลี่ยนที่เทสกำลังตรวจ — เลือกด้วย `to_status` ไม่ใช่ตำแหน่งท้ายสุด
+
+    🔴 แถวที่เกิดในทรานแซกชันเดียวกันได้ `created_at = now()` เท่ากันเป๊ะ (พิสูจน์แล้ว: 3 แถวของ
+    ออร์เดอร์หนึ่งมี created_at เดียวกันทั้งหมด) จึงไม่มี "แถวสุดท้าย" ที่เรียงด้วยเวลาได้ —
+    `history[-1]` ผ่านหรือแดงตามลำดับที่ Postgres คืนแถวเสมอภาค (แดงเป็นครั้งคราว)
+    """
+    rows = [h for h in history if h.to_status == status.value]
+    assert len(rows) == 1, f"ต้องมีแถวไป {status.value} หนึ่งแถวพอดี ได้ {len(rows)}"
+    return rows[0]
+
+
 async def _outbox_templates_for(session: AsyncSession, user_id: uuid.UUID) -> list[str]:
     rows = await session.execute(
         select(NotificationOutbox.template_key).where(
@@ -181,8 +195,7 @@ async def test_verifying_payment_moves_the_order_and_writes_the_payment_fields(
     assert payment.verified_at == NOW
 
     history = await _history_rows(db_session, order.id)
-    last = history[-1]
-    assert last.to_status == OrderStatus.AWAITING_SHIPMENT.value
+    last = _the_row_to(history, OrderStatus.AWAITING_SHIPMENT)
     assert last.actor_user_id == admin.id
     assert last.reason == "payment verified against bank statement"
 
@@ -399,8 +412,7 @@ async def test_rejecting_payment_cancels_order_releases_listing_and_writes_payme
     assert reservation.status is ReservationStatus.converted
 
     history = await _history_rows(db_session, order.id)
-    last = history[-1]
-    assert last.to_status == OrderStatus.CANCELLED.value
+    last = _the_row_to(history, OrderStatus.CANCELLED)
     assert last.actor_user_id == admin.id
     assert last.reason == "ลูกค้าโอนยอดไม่ตรง ติดต่อไม่ได้"
 
@@ -625,7 +637,7 @@ async def test_shipping_writes_tracking_fields_and_starts_the_inspection_clock(
     assert result.auto_confirm_due_at == NOW + timedelta(days=inspection_days)
 
     history = await _history_rows(db_session, order.id)
-    last = history[-1]
+    last = _the_row_to(history, OrderStatus.SHIPPED)
     assert last.actor_user_id == admin.id
     assert last.actor_user_id != seller.user_id
     assert last.reason == "shipped by admin on behalf of seller"
@@ -746,8 +758,7 @@ async def test_completing_sells_the_listing_and_records_delivery(
     assert poster_after.sold_at == NOW
 
     history = await _history_rows(db_session, order.id)
-    last = history[-1]
-    assert last.to_status == OrderStatus.COMPLETED.value
+    last = _the_row_to(history, OrderStatus.COMPLETED)
     assert last.actor_user_id == admin.id
 
     # `PosterAttributeReview.reviewed_by` เป็นคอลัมน์ str (ไม่ใช่ UUID) —

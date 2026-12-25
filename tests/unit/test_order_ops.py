@@ -59,6 +59,7 @@ from tests.unit.test_order_service_admin_lanes import (
     _advance_order,
     _an_admin,
     _history_rows,
+    _the_row_to,
 )
 
 TARGET_LABEL = "localhost/poster_nung_test  [--target dev]"
@@ -603,8 +604,7 @@ async def test_commit_complete_sells_the_listing(
     assert poster_after.status.value == "sold"
 
     history = await _history_rows(db_session, order.id)
-    last = history[-1]
-    assert last.to_status == OrderStatus.COMPLETED.value
+    last = _the_row_to(history, OrderStatus.COMPLETED)
     assert last.actor_user_id == admin.id
 
     sold_rows = await _sold_audit_rows(db_session, poster.id)

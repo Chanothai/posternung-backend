@@ -1241,8 +1241,9 @@ async def test_an_amount_changed_between_the_rounds_is_refused_at_gate_4(
     """🔴 mutation: ถอดยอดออกจากแผน — ผู้รันเทียบ statement กับยอดหนึ่งแล้วยืนยันอีกยอดหนึ่งได้"""
     env = await _prod_env(db_session, monkeypatch, tmp_path)
     order, _, payment = await _order_in(db_session, OrderStatus.PAYMENT_REVIEW, True)
-    kw = dict(bank_statement_checked=True)
-    digest = await _dry_hash(db_session, env, capsys, order, "verify-payment", **kw)
+    # reject-payment: verify-payment ถูกปฏิเสธก่อน gate เมื่อยอดไม่เท่ากัน (N-2) จึงใช้เส้นที่ไปถึง gate ④ ได้
+    kw = dict(reason="ยอดไม่ตรง")
+    digest = await _dry_hash(db_session, env, capsys, order, "reject-payment", **kw)
     if field == "amount_expected":
         await db_session.execute(
             text(
@@ -1270,7 +1271,7 @@ async def test_an_amount_changed_between_the_rounds_is_refused_at_gate_4(
             _pargs(
                 env,
                 order,
-                "verify-payment",
+                "reject-payment",
                 commit=True,
                 plan_hash=digest,
                 backup=env.backup_ref,
@@ -1417,3 +1418,242 @@ def test_the_docstring_states_that_a_commit_failure_is_commit_unknown() -> None:
     assert '`phase="commit_unknown"`' in doc
     assert "service raise หรือ `commit()` ล้ม)" not in doc
     assert "เฉพาะ `--target dev|sit`" in doc  # OD-3 จำกัดที่ dev/sit
+
+
+# --------------------------------------------------------------------------
+# critic รอบ 2 — N-1 ship เขียนค่าที่ไม่ตรงจอ · N-2 ยอดไม่เท่ากัน · N-3 บรรทัด statement · N-4 main()
+# --------------------------------------------------------------------------
+
+
+async def test_ship_that_wrote_a_different_due_date_than_the_screen_is_not_committed(
+    db_session, tmp_path, monkeypatch, capsys
+) -> None:
+    """🔴 mutation: ถอดการเทียบ `shipped.auto_confirm_due_at` — ถ้าถอด commit ผ่านด้วยค่าที่ผู้รันไม่เคยเห็น
+
+    `ship_order()` อ่าน inspection_period_days เองอีกรอบ *หลัง* recheck ของสคริปต์ — แทรกการแก้ค่าตรงนั้น
+    """
+    admin = await _an_admin(db_session)
+    order, _, _ = await _order_in(db_session, OrderStatus.AWAITING_SHIPMENT, False)
+    await _set_inspection_days(db_session, 7)
+    real_ship = order_service.ship_order
+
+    async def _ship_after_the_setting_changed(session, order_id, **kw):
+        await _set_inspection_days(
+            session, 1
+        )  # หลัง recheck ผ่านแล้ว ก่อน ship_order อ่านค่า
+        return await real_ship(session, order_id, **kw)
+
+    monkeypatch.setattr(order_service, "ship_order", _ship_after_the_setting_changed)
+    audit = tmp_path / "a.jsonl"
+    commits: list[int] = []
+    real_commit = db_session.commit
+
+    async def _count_commit():
+        commits.append(1)
+        await real_commit()
+
+    monkeypatch.setattr(db_session, "commit", _count_commit)
+
+    rc = await order_ops.dispatch(
+        db_session,
+        _args(
+            lane="ship",
+            order_no=order.order_no,
+            actor=admin.email,
+            commit=True,
+            audit_log=audit,
+            at=AT,
+            **_SHIP_KW,
+        ),
+        TARGET_LABEL,
+        now=RUN_NOW,
+    )
+
+    assert rc == 1 and not commits  # ไม่ถึง commit()
+    assert "ไม่ตรงกับที่เห็นบนจอ" in capsys.readouterr().err
+    records = _lines(audit)
+    assert [r["phase"] for r in records] == ["intent", "failed"]
+    assert records[-1]["error"] == "PrecheckError"
+
+
+async def _make_amounts_differ(db_session, payment) -> None:
+    await db_session.execute(
+        text("UPDATE payments SET amount_expected = amount_expected + 1 WHERE id = :i"),
+        {"i": payment.id},
+    )
+    await db_session.refresh(payment)
+
+
+async def test_verify_with_a_claimed_amount_unlike_the_order_total_is_refused_before_the_gate(
+    db_session, monkeypatch, tmp_path, capsys
+) -> None:
+    """🔴 mutation: ถอดด่านยอดไม่เท่ากัน — ถ้าถอด จะเข้าไปถึง gate (เทสนี้ทำให้ gate ระเบิด)"""
+
+    async def _boom(*_a, **_k):
+        raise AssertionError("ต้องปฏิเสธก่อนเข้า production_gate()")
+
+    monkeypatch.setattr(gate, "production_gate", _boom)
+    admin = await _make_admin(db_session)
+    order, _, payment = await _order_in(db_session, OrderStatus.PAYMENT_REVIEW, True)
+    await _make_amounts_differ(db_session, payment)
+    ns = _args(
+        lane="verify-payment",
+        order_no=order.order_no,
+        actor=admin.email,
+        target="production",
+        commit=True,
+        audit_log=tmp_path / "a.jsonl",
+        bank_statement_checked=True,
+    )
+    ns.plan_hash, ns.backup_ref, ns.allow_overwrite = None, None, []
+    rc = await _run(db_session, ns)
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert str(order.total_amount) in err and str(payment.amount_expected) in err
+    assert "ADR-0033 A3-D1" in err
+    assert not (tmp_path / "a.jsonl").exists()
+
+
+async def test_reject_with_unlike_amounts_only_warns_on_screen(
+    db_session, capsys
+) -> None:
+    admin = await _an_admin(db_session)
+    order, _, payment = await _order_in(db_session, OrderStatus.PAYMENT_REVIEW, True)
+    await _make_amounts_differ(db_session, payment)
+    rc = await order_ops.dispatch(
+        db_session,
+        _args(
+            lane="reject-payment",
+            order_no=order.order_no,
+            actor=admin.email,
+            reason="ยอดไม่ตรง",
+        ),
+        TARGET_LABEL,
+        now=RUN_NOW,
+    )
+    out = capsys.readouterr().out
+    assert rc == 0  # reject ไม่ถูกปฏิเสธ
+    assert "ยอดที่ต้องได้รับของแถว CLAIMED ไม่เท่ากับยอดออร์เดอร์" in out
+
+
+async def test_matching_amounts_print_no_warning(db_session, capsys) -> None:
+    admin = await _an_admin(db_session)
+    order, _, _ = await _order_in(db_session, OrderStatus.PAYMENT_REVIEW, True)
+    await order_ops.dispatch(
+        db_session,
+        _args(
+            lane="reject-payment",
+            order_no=order.order_no,
+            actor=admin.email,
+            reason="ยอดไม่ตรง",
+        ),
+        TARGET_LABEL,
+        now=RUN_NOW,
+    )
+    assert "ไม่เท่ากับยอดออร์เดอร์" not in capsys.readouterr().out
+
+
+def _report_for(payments_state, total_amount="999.00", lane="verify-payment"):
+    order_ops._report(
+        lane=lane,
+        order_no="PN-261225-0001",
+        from_status="PAYMENT_REVIEW",
+        to_status="AWAITING_SHIPMENT",
+        actor_user_id=uuid.UUID(int=1),
+        at=AT,
+        target_label="x",
+        plan_hash="h",
+        committed=False,
+        target="production",
+        total_amount=total_amount,
+        payments_state=payments_state,
+        auto_confirm_due_at=None,
+    )
+
+
+def test_the_statement_line_names_only_the_claimed_row_amount(capsys) -> None:
+    """🔴 mutation: รวมทุกแถว (เห็น 100.00) · ใช้ total_amount แทนยอดแถว CLAIMED (เห็น 999.00)
+
+    ทดสอบที่ระดับ `_report` เพราะเส้นเต็มไปไม่ถึง: N-2 ปฏิเสธออร์เดอร์ที่ยอด CLAIMED ≠ total ก่อนถึงตรงนี้
+    """
+    state = (
+        ("00000000-0000-0000-0000-0000000000a1", "REJECTED", "t", "100.00"),
+        ("00000000-0000-0000-0000-0000000000a2", "CLAIMED", "t", "1500.00"),
+    )
+    _report_for(state)
+    out = capsys.readouterr().out
+    line = next(
+        ln for ln in out.splitlines() if "ยอดที่ต้องเห็นใน bank statement" in ln
+    )
+    assert "1500.00 บาท" in line
+    assert "100.00" not in line.replace("1500.00", "") and "999.00" not in line
+
+
+def test_the_statement_line_is_absent_for_other_lanes(capsys) -> None:
+    _report_for(
+        (("00000000-0000-0000-0000-0000000000a2", "CLAIMED", "t", "1500.00"),),
+        lane="reject-payment",
+    )
+    assert "bank statement" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        PermissionError("/secret/path/.env.production token=abc123"),
+        FileNotFoundError("/secret/path/audit.jsonl owner=Somchai"),
+    ],
+)
+def test_a_file_error_prints_only_the_type_not_the_message(
+    monkeypatch, capsys, exc
+) -> None:
+    async def _raise(_args, _label, *, now) -> int:
+        raise exc
+
+    monkeypatch.setattr(order_ops, "_load_env", lambda _t: None)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
+    monkeypatch.setattr(order_ops, "run", _raise)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "order_ops.py",
+            "complete",
+            "--order-no",
+            "PN-261225-0001",
+            "--actor",
+            "admin@example.test",
+            "--at",
+            "2020-01-01T00:00:00+07:00",
+        ],
+    )
+    assert order_ops.main() == 1
+    err = capsys.readouterr().err
+    assert type(exc).__name__ in err and "เข้าถึงไฟล์" in err
+    assert "abc123" not in err and "Somchai" not in err and "/secret" not in err
+
+
+def test_the_last_resort_message_points_at_the_audit_file(monkeypatch, capsys) -> None:
+    async def _boom(_args, _label, *, now) -> int:
+        raise ValueError("x")
+
+    monkeypatch.setattr(order_ops, "_load_env", lambda _t: None)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
+    monkeypatch.setattr(order_ops, "run", _boom)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "order_ops.py",
+            "complete",
+            "--order-no",
+            "PN-261225-0001",
+            "--actor",
+            "admin@example.test",
+            "--at",
+            "2020-01-01T00:00:00+07:00",
+        ],
+    )
+    assert order_ops.main() == 1
+    err = capsys.readouterr().err
+    assert "ตรวจไฟล์ audit ก่อนรันซ้ำ" in err and "commit_unknown" in err
