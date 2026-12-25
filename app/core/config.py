@@ -78,6 +78,12 @@ class Settings(BaseSettings):
             f"{self.PAYMENT_CLAIM_RATE_LIMIT_PER_HOUR}/hour"
         )
 
+    # ---- เงื่อนไขการซื้อขาย (ADR-0038 D3 · SCR-08 AC-19) ----
+    # 🔴 **บ้านเดียวของ "ฉบับปัจจุบัน"** — แอปส่งฉบับของเนื้อความที่ตัวเองแสดงมากับ `POST /orders`
+    # ไม่ตรง = 409 `TERMS_VERSION_MISMATCH` · เปลี่ยนฉบับ = ปล่อยแอปก่อน แล้วค่อยเปลี่ยนค่านี้
+    # (ADR-0038 §Consequences) · เนื้อความอยู่ในแอป ไม่ใช่ที่นี่ (D4)
+    TERMS_VERSION: str = Field(default="beta-1", min_length=1, max_length=32)
+
     # ---- Media (ADR-0006) ----
     # CDN/โดเมนสำหรับประกอบ URL รูปจาก poster_images.storage_key (ดู app/core/media.py)
     # ไม่ใช่ secret แต่ required — misconfig ต้อง fail fast ตอน boot ไม่ใช่ส่ง URL พังเงียบๆ

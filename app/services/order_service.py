@@ -77,8 +77,10 @@ from app.core.exceptions import (
     ReservationNotActive,
     ReservationNotFound,
     SellerProfileNotFound,
+    TermsVersionMismatch,
     TrackingNoRequired,
 )
+from app.core.config import settings
 from app.core.state_machine import is_order_transition_allowed
 from app.models.enums import (
     DeliveryConfirmActor,
@@ -413,9 +415,15 @@ async def create_order(
     *,
     buyer_user_id: uuid.UUID,
     shipping_address: ShippingAddressInput,
+    terms_version: str,
     at: datetime,
 ) -> Order:
     """สร้างออร์เดอร์จากการจองที่ยัง `active` — **ไม่ `commit`**
+
+    🔴 **`terms_version` เป็น keyword-only และ required — ตรวจก่อนอย่างอื่นทั้งหมด** (ADR-0038 D3) ·
+    ไม่ตรงกับ `settings.TERMS_VERSION` = `TermsVersionMismatch` (409) **ก่อนอ่านการจอง/ล็อกอะไร**
+    ⇒ การจองยังอยู่ ไม่มีแถวถูกสร้าง · ฉบับที่ผ่านตรวจถูกบันทึกลงออร์เดอร์พร้อม `at` (เวลา server)
+    ในทรานแซกชันเดียวกับแถวออร์เดอร์ (D2) · ผู้ยอมรับคือ `buyer_id`
 
     ลำดับล็อก `posters → orders` เหมือนกันทั้งไฟล์ (ADR-0033 D3) · การจองถูกพลิก
     เป็น `converted` ในทรานแซกชันเดียวกัน ⇒ ในเส้นทางปกติ **ไม่มีแถว `active`
@@ -434,6 +442,9 @@ async def create_order(
     **ในทรานแซกชันเดียวกับที่ล็อก `posters`** (สมอ + ลำดับล็อกเดิม ADR-0033 D3
     ไม่เปลี่ยน) — ถ้าเป็น optional จะมีเส้นทางสร้างออร์เดอร์ที่ไม่มีที่อยู่ได้เงียบ ๆ
     """
+    if terms_version != settings.TERMS_VERSION:
+        raise TermsVersionMismatch()
+
     reservation = await reservation_repository.get_by_id(session, reservation_id)
     if reservation is None:
         raise ReservationNotFound()
@@ -496,6 +507,8 @@ async def create_order(
         item_image_urls={"urls": poster_service.public_image_urls(poster)},
         item_verification_status=poster.verification_status,
         item_reference_note=poster.reference_note,
+        terms_version=terms_version,
+        terms_accepted_at=at,
     )
     session.add(order)
 

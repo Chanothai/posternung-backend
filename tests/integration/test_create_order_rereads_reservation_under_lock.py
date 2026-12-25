@@ -22,6 +22,7 @@ import asyncio
 
 from sqlalchemy import func, select
 
+from app.core.config import settings
 from app.core.exceptions import ReservationNotActive
 from app.models.enums import PosterStatus, ReservationStatus
 from app.models.order import Order
@@ -57,6 +58,7 @@ async def test_create_order_does_not_proceed_on_a_reservation_released_while_it_
                     reservation_id,
                     buyer_user_id=inf61_world.buyer_a_id,
                     shipping_address=ADDRESS,
+                    terms_version=settings.TERMS_VERSION,
                     at=BEFORE_EXPIRY,
                 )
                 await session.commit()

@@ -785,12 +785,19 @@
           },
           "shipping_address": {
             "$ref": "#/components/schemas/ShippingAddressInput"
+          },
+          "terms_version": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Terms Version"
           }
         },
         "type": "object",
         "required": [
           "reservation_id",
-          "shipping_address"
+          "shipping_address",
+          "terms_version"
         ],
         "title": "OrderCreateRequest"
       },

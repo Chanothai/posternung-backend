@@ -102,6 +102,7 @@ async def create_order(
         data.reservation_id,
         buyer_user_id=current_user.id,
         shipping_address=data.shipping_address,
+        terms_version=data.terms_version,
         at=datetime.now(UTC),
     )
     await session.commit()

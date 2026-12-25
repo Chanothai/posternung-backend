@@ -22,6 +22,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import func, select, update
 
+from app.core.config import settings
 from app.core.exceptions import ReservationNotActive
 from app.jobs import release_expired_reservations as job
 from app.models.enums import (
@@ -281,6 +282,7 @@ async def _order_on_reservation(engine, factory, world, poster_id, reservation_i
             reservation_id,
             buyer_user_id=world.buyer_a_id,
             shipping_address=ADDRESS,
+            terms_version=settings.TERMS_VERSION,
             at=BEFORE_EXPIRY,
         )
         await session.commit()
@@ -366,6 +368,7 @@ async def test_a_listing_with_an_order_created_through_the_real_path_is_untouche
             reservation_id,
             buyer_user_id=inf61_world.buyer_a_id,
             shipping_address=ADDRESS,
+            terms_version=settings.TERMS_VERSION,
             at=BEFORE_EXPIRY,
         )
         await session.commit()
@@ -589,6 +592,7 @@ async def test_race_job_holds_the_lock_while_create_order_waits_and_create_order
                     reservation_id,
                     buyer_user_id=inf61_world.buyer_a_id,
                     shipping_address=ADDRESS,
+                    terms_version=settings.TERMS_VERSION,
                     at=BEFORE_EXPIRY,
                 )
                 await session.commit()

@@ -21,6 +21,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.exceptions import (
     BankStatementNotChecked,
     OrderTransitionNotAllowed,
@@ -475,6 +476,7 @@ async def test_a_different_buyer_can_reserve_and_order_after_a_rejection(
         reservation.id,
         buyer_user_id=other_buyer.id,
         shipping_address=_an_address(),
+        terms_version=settings.TERMS_VERSION,
         at=NOW,
     )
     assert new_order.id != order.id

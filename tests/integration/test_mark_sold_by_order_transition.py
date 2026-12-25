@@ -16,6 +16,7 @@ from decimal import Decimal
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.models.enums import OrderStatus, PosterCondition, PosterStatus
 from app.models.poster import Poster
 from app.models.seller import SellerProfile
@@ -96,6 +97,7 @@ async def test_order_completing_then_get_detail_returns_200_with_sold_state(
         reservation.id,
         buyer_user_id=buyer.id,
         shipping_address=_ADDRESS,
+        terms_version=settings.TERMS_VERSION,
         at=NOW,
     )
     for step in (

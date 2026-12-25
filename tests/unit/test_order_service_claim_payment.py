@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.exceptions import OrderNotFound, OrderTransitionNotAllowed
 from app.models.enums import OrderStatus, PaymentStatus, PosterStatus
 from app.models.payment import Payment
@@ -368,6 +369,7 @@ async def test_full_lane_claim_reject_returns_the_listing_to_the_next_buyer(
         reservation.id,
         buyer_user_id=other.id,
         shipping_address=_an_address(),
+        terms_version=settings.TERMS_VERSION,
         at=NOW,
     )
     assert second_order.status is OrderStatus.AWAITING_PAYMENT

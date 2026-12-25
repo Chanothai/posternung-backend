@@ -19,6 +19,7 @@ from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core import security
 from app.models.enums import OrderStatus, PosterStatus
 from app.models.order import Order, OrderStatusHistory
@@ -45,6 +46,7 @@ async def _an_order(engine, world: World) -> uuid.UUID:
             reservation_id,
             buyer_user_id=world.buyer_a_id,
             shipping_address=ADDRESS,
+            terms_version=settings.TERMS_VERSION,
             at=datetime.now(UTC),
         )
         await session.commit()
