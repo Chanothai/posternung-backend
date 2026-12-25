@@ -22,7 +22,7 @@
 | `posters` | `app/services/poster_service.py` (ADR-0025 D5 — **ไม่ขยับสักไฟล์**) | `scripts/seed/seed_posters.py` |
 | `orders` | `app/services/order_service.py` (ADR-0033 D1) | `app/services/order_service.py` |
 | `reservations` | `app/services/order_service.py` (lazy-expire + converted) | `app/repositories/reservation_repository.py` |
-| `payments` | `app/services/order_service.py` (`verify_payment()` · `reject_payment()` — INF-41 สไลซ์ A + B) | — |
+| `payments` | `app/services/order_service.py` (`verify_payment()` · `reject_payment()` — INF-41 สไลซ์ A + B) | `app/services/order_service.py` (`claim_payment()` — SCR-08 สไลซ์ A · ADR-0035 A12) |
 | `disputes` · `payouts` · `notification_outbox` | — | — |
 
 ขอบเขตการสแกน = `app/` + `scripts/` **ไม่รวม `tests/`** (fixture ตั้ง `status=` เป็น
@@ -351,7 +351,9 @@ ALLOWED_INSERT_WRITERS: dict[str, set[str]] = {
     "posters": {"scripts/seed/seed_posters.py"},
     "orders": {"app/services/order_service.py"},
     "reservations": {"app/repositories/reservation_repository.py"},
-    "payments": set(),
+    # SCR-08 สไลซ์ A — ผู้ INSERT `payments` คนเดียว (`claim_payment()` · ADR-0035 A12-D1)
+    # เดิมเป็นเซตว่าง (ADR-0033 D7) — **ห้ามเติมไฟล์อื่นเข้าเซตนี้** · เส้นแจ้งโอนที่สองไม่ควรมี
+    "payments": {"app/services/order_service.py"},
     "disputes": set(),
     "payouts": set(),
     "notification_outbox": set(),
@@ -421,11 +423,12 @@ def test_tables_without_a_writer_are_asserted_empty_not_merely_unlisted() -> Non
     ทั้งที่จริงคือ "ไม่ได้ตรวจ" — สองอย่างนี้หน้าตาเหมือนกันเป๊ะบนหน้า checklist
     """
     # 🔴 `payments` UPDATE ไม่อยู่ในทูเพิลนี้แล้ว — INF-41 สไลซ์ A ให้มันมีผู้เขียนจริง
-    # (`verify_payment()`) INSERT ของ `payments` ยังว่างเหมือนเดิม (ADR-0033 D7)
+    # (`verify_payment()`) · INSERT ของ `payments` มีผู้เขียนคนเดียวตั้งแต่ SCR-08 สไลซ์ A
+    # (`claim_payment()`) — เซตต้อง *เท่ากับ* ไฟล์นั้นไฟล์เดียว ไม่ใช่ว่าง ไม่ใช่มากกว่า
     for table in ("disputes", "payouts", "notification_outbox"):
         assert ALLOWED_UPDATE_WRITERS[table] == set()
         assert ALLOWED_INSERT_WRITERS[table] == set()
-    assert ALLOWED_INSERT_WRITERS["payments"] == set()
+    assert ALLOWED_INSERT_WRITERS["payments"] == {"app/services/order_service.py"}
 
 
 # --------------------------------------------------------------------------
@@ -495,6 +498,23 @@ def test_update_scanner_catches_synthetic_payment_violation(tmp_path: Path) -> N
 
     assert find_status_writes([violating]) == [
         StatusWrite(location=f"{violating}:2", table="payments", kind=UPDATE)
+    ]
+
+
+def test_insert_scanner_catches_synthetic_payment_constructor(tmp_path: Path) -> None:
+    """SCR-08 — เซต INSERT ของ `payments` มีสมาชิกแล้ว (ไม่ว่างอีกต่อไป) ⇒ ต้องพิสูจน์ว่าตัวสแกน
+    ยังเห็น `Payment(status=...)` ที่ไฟล์อื่นเขียน — ไม่งั้น "เซตมีไฟล์เดียว" ไม่มีความหมาย
+    """
+    violating = _write(
+        tmp_path,
+        "rogue_payment_insert.py",
+        "from app.models.payment import Payment\n"
+        "def sneak():\n"
+        '    return Payment(order_id=1, status="CLAIMED")\n',
+    )
+
+    assert find_status_writes([violating]) == [
+        StatusWrite(location=f"{violating}:3", table="payments", kind=INSERT)
     ]
 
 

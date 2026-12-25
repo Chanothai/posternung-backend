@@ -21,6 +21,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.exceptions import (
     BuyerHasLiveOrder,
     PosterAlreadyReserved,
@@ -145,6 +146,7 @@ async def test_buyer_has_live_order_carries_a_parseable_order_no(
         reservation.id,
         buyer_user_id=buyer.id,
         shipping_address=_ADDRESS,
+        terms_version=settings.TERMS_VERSION,
         at=NOW,
     )
 
@@ -213,6 +215,7 @@ async def test_reservation_not_active_on_expired_order_carries_a_parseable_expir
             reservation.id,
             buyer_user_id=buyer.id,
             shipping_address=_ADDRESS,
+            terms_version=settings.TERMS_VERSION,
             at=too_late,
         )
 

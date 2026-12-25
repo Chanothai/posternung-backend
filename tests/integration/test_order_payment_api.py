@@ -37,6 +37,8 @@ TOP_KEYS = {
     "total_amount",
     "payment_due_at",
     "is_payment_overdue",
+    "payment_status",
+    "cancellation_reason",
     "bank_transfer",
 }
 BANK_KEYS = {"bank_name", "account_name", "account_no", "promptpay_id"}

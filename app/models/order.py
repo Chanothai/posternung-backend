@@ -163,6 +163,12 @@ class Order(Base, TimestampMixin):
             "status NOT IN ('CANCELLED', 'REFUNDED') OR cancellation_reason IS NOT NULL",
             name="ck_orders_cancelled_requires_reason",
         ),
+        # ADR-0038 D2 — หลักฐานการยอมรับเงื่อนไข: ฉบับกับเวลาต้องมีหรือว่างพร้อมกันเสมอ
+        # (แถวเก่าก่อน ADR-0038 ว่างทั้งคู่ · ห้ามเติมย้อนหลัง)
+        CheckConstraint(
+            "(terms_version IS NULL) = (terms_accepted_at IS NULL)",
+            name="ck_orders_terms_version_pairs_with_accepted_at",
+        ),
     )
 
     id: Mapped[uuid.UUID] = uuid_pk()
@@ -269,6 +275,14 @@ class Order(Base, TimestampMixin):
         DateTime(timezone=True), nullable=True
     )
     cancellation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # ADR-0038 D2 — ใครยอมรับ (= `buyer_id`) เงื่อนไขฉบับไหน เมื่อไร · เวลาเป็นของ server เสมอ ·
+    # nullable เพราะแถวเก่าไม่มีข้อมูล และ **ห้ามเติมย้อนหลัง** · ค่าปัจจุบันของฉบับอยู่ที่
+    # `settings.TERMS_VERSION` ที่เดียว (D3)
+    terms_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    terms_accepted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class OrderShippingDetail(Base, CreatedAtMixin):

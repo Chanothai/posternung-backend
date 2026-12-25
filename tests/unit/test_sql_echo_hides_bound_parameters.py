@@ -24,6 +24,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from app.core.config import settings
 from app.models.enums import PosterCondition, PosterStatus
 from app.models.poster import Poster
 from app.models.seller import SellerProfile
@@ -129,6 +130,7 @@ async def test_echo_true_does_not_leak_shipping_address_into_sql_log(
                     reservation.id,
                     buyer_user_id=buyer.id,
                     shipping_address=address,
+                    terms_version=settings.TERMS_VERSION,
                     at=NOW,
                 )
 

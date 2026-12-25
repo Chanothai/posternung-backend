@@ -14,12 +14,15 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import pytest
 from httpx import AsyncClient
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import security
+from app.core.config import settings
 from app.models.enums import PosterCondition, PosterStatus, ReservationStatus
-from app.models.order import OrderShippingDetail
+from app.models.order import Order, OrderShippingDetail
 from app.models.poster import Poster
 from app.models.reservation import Reservation
 from app.models.seller import SellerProfile
@@ -287,6 +290,7 @@ async def test_create_order_returns_201_with_no_address_fields_and_writes_shippi
         ORDERS_URL,
         headers=_auth(buyer),
         json={
+            "terms_version": settings.TERMS_VERSION,
             "reservation_id": str(reservation.id),
             "shipping_address": _ADDRESS_BODY,
         },
@@ -335,6 +339,7 @@ async def test_create_order_requires_auth(
     res = await client.post(
         ORDERS_URL,
         json={
+            "terms_version": settings.TERMS_VERSION,
             "reservation_id": str(uuid.uuid4()),
             "shipping_address": _ADDRESS_BODY,
         },
@@ -365,6 +370,7 @@ async def test_create_order_rejects_the_seller_of_the_listing(
         ORDERS_URL,
         headers=_auth(seller_user),
         json={
+            "terms_version": settings.TERMS_VERSION,
             "reservation_id": str(reservation.id),
             "shipping_address": _ADDRESS_BODY,
         },
@@ -393,6 +399,7 @@ async def test_create_order_treats_someone_elses_reservation_as_not_found(
         ORDERS_URL,
         headers=_auth(intruder),
         json={
+            "terms_version": settings.TERMS_VERSION,
             "reservation_id": str(reservation.id),
             "shipping_address": _ADDRESS_BODY,
         },
@@ -412,6 +419,7 @@ async def test_create_order_treats_an_unknown_reservation_as_not_found(
         ORDERS_URL,
         headers=_auth(buyer),
         json={
+            "terms_version": settings.TERMS_VERSION,
             "reservation_id": str(uuid.uuid4()),
             "shipping_address": _ADDRESS_BODY,
         },
@@ -436,6 +444,7 @@ async def test_create_order_rejects_an_expired_reservation(
         ORDERS_URL,
         headers=_auth(buyer),
         json={
+            "terms_version": settings.TERMS_VERSION,
             "reservation_id": str(reservation.id),
             "shipping_address": _ADDRESS_BODY,
         },
@@ -456,7 +465,11 @@ async def test_create_order_rejects_missing_required_address_fields(
     res = await client.post(
         ORDERS_URL,
         headers=_auth(buyer),
-        json={"reservation_id": str(uuid.uuid4()), "shipping_address": bad_address},
+        json={
+            "terms_version": settings.TERMS_VERSION,
+            "reservation_id": str(uuid.uuid4()),
+            "shipping_address": bad_address,
+        },
     )
 
     assert res.status_code == 422
@@ -474,7 +487,11 @@ async def test_create_order_rejects_an_oversized_recipient_name(
     res = await client.post(
         ORDERS_URL,
         headers=_auth(buyer),
-        json={"reservation_id": str(uuid.uuid4()), "shipping_address": bad_address},
+        json={
+            "terms_version": settings.TERMS_VERSION,
+            "reservation_id": str(uuid.uuid4()),
+            "shipping_address": bad_address,
+        },
     )
 
     assert res.status_code == 422
@@ -506,6 +523,7 @@ async def test_create_order_422_does_not_echo_the_submitted_address_values(
         ORDERS_URL,
         headers=_auth(buyer),
         json={
+            "terms_version": settings.TERMS_VERSION,
             "reservation_id": str(uuid.uuid4()),
             "shipping_address": dict(
                 _ADDRESS_BODY,
@@ -545,6 +563,7 @@ async def test_create_order_does_not_log_any_personal_data(
             ORDERS_URL,
             headers=_auth(buyer),
             json={
+                "terms_version": settings.TERMS_VERSION,
                 "reservation_id": str(reservation.id),
                 "shipping_address": _ADDRESS_BODY,
             },
@@ -558,3 +577,195 @@ async def test_create_order_does_not_log_any_personal_data(
         _ADDRESS_BODY["address_line"],
     ):
         assert leak not in all_log_text, f"พบข้อมูลส่วนบุคคลหลุดเข้า log: {leak!r}"
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# POST /orders — terms_version (ADR-0038 D2/D3 · SCR-08 AC-19)
+# ══════════════════════════════════════════════════════════════════════════
+
+
+async def _a_ready_reservation(db_session: AsyncSession):
+    seller = await _a_seller(db_session)
+    poster = await _a_listing(db_session, seller)
+    buyer = await _a_user(db_session, "buyer")
+    reservation = await _a_reservation_via_service(
+        db_session, poster, buyer, at=datetime.now(UTC)
+    )
+    await db_session.commit()
+    return poster, buyer, reservation
+
+
+async def _terms_columns(db_session: AsyncSession, order_id: str):
+    row = (
+        await db_session.execute(
+            select(Order.terms_version, Order.terms_accepted_at).where(
+                Order.id == uuid.UUID(order_id)
+            )
+        )
+    ).one()
+    return row
+
+
+async def test_create_order_stores_the_version_and_the_server_time(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    _, buyer, reservation = await _a_ready_reservation(db_session)
+    before = datetime.now(UTC)
+
+    res = await client.post(
+        ORDERS_URL,
+        headers=_auth(buyer),
+        json={
+            "terms_version": settings.TERMS_VERSION,
+            "reservation_id": str(reservation.id),
+            "shipping_address": _ADDRESS_BODY,
+            # client ส่งเวลามาเอง — ต้องไม่มีผล (ADR-0038 D2: เวลาเป็นของ server)
+            "terms_accepted_at": "2000-01-01T00:00:00Z",
+        },
+    )
+
+    assert res.status_code == 201, res.text
+    version, accepted_at = await _terms_columns(db_session, res.json()["id"])
+    assert version == settings.TERMS_VERSION
+    assert before - timedelta(seconds=5) <= accepted_at
+    assert accepted_at <= datetime.now(UTC) + timedelta(seconds=5)
+    # response ไม่เปลี่ยนรูป — ไม่มีฟิลด์ terms (closed-world เดิมของ OrderResponse ยังยืน)
+    assert "terms" not in res.text
+
+
+async def test_a_stale_version_is_409_and_the_reservation_survives(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    poster, buyer, reservation = await _a_ready_reservation(db_session)
+    marker = "evil-marker-xyz-123"
+
+    res = await client.post(
+        ORDERS_URL,
+        headers=_auth(buyer),
+        json={
+            "terms_version": marker,
+            "reservation_id": str(reservation.id),
+            "shipping_address": _ADDRESS_BODY,
+        },
+    )
+
+    assert res.status_code == 409, res.text
+    assert res.json() == {
+        "error_code": "TERMS_VERSION_MISMATCH",
+        "message": "เงื่อนไขการซื้อขายมีการปรับปรุง กรุณาอัปเดตแอปก่อนสั่งซื้อ",
+        "details": None,
+    }
+    # ไม่ echo ค่าที่ส่งมา และไม่บอกฉบับปัจจุบัน
+    assert marker not in res.text
+    assert settings.TERMS_VERSION not in res.text
+    # ไม่มีออร์เดอร์ · การจองยังอยู่และใช้ต่อได้ (กดใหม่หลังอัปเดตแอป)
+    assert (
+        await db_session.scalar(
+            select(func.count()).select_from(Order).where(Order.poster_id == poster.id)
+        )
+        == 0
+    )
+    await db_session.refresh(reservation)
+    assert reservation.status is ReservationStatus.active
+    retry = await client.post(
+        ORDERS_URL,
+        headers=_auth(buyer),
+        json={
+            "terms_version": settings.TERMS_VERSION,
+            "reservation_id": str(reservation.id),
+            "shipping_address": _ADDRESS_BODY,
+        },
+    )
+    assert retry.status_code == 201, retry.text
+
+
+async def test_a_stale_version_wins_over_an_unknown_reservation(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """ตรวจก่อนอย่างอื่น — การจองที่ไม่มีอยู่ + ฉบับผิด = 409 terms ไม่ใช่ 404 reservation"""
+    buyer = await _a_user(db_session, "buyer")
+    await db_session.commit()
+
+    res = await client.post(
+        ORDERS_URL,
+        headers=_auth(buyer),
+        json={
+            "terms_version": "stale",
+            "reservation_id": str(uuid.uuid4()),
+            "shipping_address": _ADDRESS_BODY,
+        },
+    )
+
+    assert res.status_code == 409
+    assert res.json()["error_code"] == "TERMS_VERSION_MISMATCH"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param(None, id="null"),
+        pytest.param("", id="empty"),
+        pytest.param("x" * 33, id="33-chars"),
+        pytest.param(12, id="not-a-string"),
+    ],
+)
+async def test_terms_version_validation_boundary_is_422(
+    client: AsyncClient, db_session: AsyncSession, bad
+) -> None:
+    buyer = await _a_user(db_session, "buyer")
+    await db_session.commit()
+
+    res = await client.post(
+        ORDERS_URL,
+        headers=_auth(buyer),
+        json={
+            "terms_version": bad,
+            "reservation_id": str(uuid.uuid4()),
+            "shipping_address": _ADDRESS_BODY,
+        },
+    )
+
+    assert res.status_code == 422
+    assert res.json()["error_code"] == "VALIDATION_ERROR"
+
+
+async def test_terms_version_is_required(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    buyer = await _a_user(db_session, "buyer")
+    await db_session.commit()
+
+    res = await client.post(
+        ORDERS_URL,
+        headers=_auth(buyer),
+        json={
+            "reservation_id": str(uuid.uuid4()),
+            "shipping_address": _ADDRESS_BODY,
+        },
+    )
+
+    assert res.status_code == 422
+    assert any(
+        "terms_version" in str(item) for item in (res.json().get("details") or [])
+    )
+
+
+async def test_a_32_char_version_passes_validation_and_is_just_a_mismatch(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """ขอบ maxLength 32 — ยาวพอดีต้องผ่าน validation (ไปจบที่ 409 เพราะไม่ตรงฉบับ ไม่ใช่ 422)"""
+    buyer = await _a_user(db_session, "buyer")
+    await db_session.commit()
+
+    res = await client.post(
+        ORDERS_URL,
+        headers=_auth(buyer),
+        json={
+            "terms_version": "v" * 32,
+            "reservation_id": str(uuid.uuid4()),
+            "shipping_address": _ADDRESS_BODY,
+        },
+    )
+
+    assert res.status_code == 409
+    assert res.json()["error_code"] == "TERMS_VERSION_MISMATCH"

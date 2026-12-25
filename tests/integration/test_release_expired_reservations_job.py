@@ -22,6 +22,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import func, select, update
 
+from app.core.config import settings
 from app.core.exceptions import ReservationNotActive
 from app.jobs import release_expired_reservations as job
 from app.models.enums import (
@@ -281,6 +282,7 @@ async def _order_on_reservation(engine, factory, world, poster_id, reservation_i
             reservation_id,
             buyer_user_id=world.buyer_a_id,
             shipping_address=ADDRESS,
+            terms_version=settings.TERMS_VERSION,
             at=BEFORE_EXPIRY,
         )
         await session.commit()
@@ -298,6 +300,8 @@ async def _order_on_reservation(engine, factory, world, poster_id, reservation_i
 @pytest.mark.parametrize(
     "scene, expect_released",
     [
+        # 🔴 SCR-08 critic M-2: ฉากนี้สร้างด้วย `claim_payment()` จริง (ไม่จัดฉาก status ด้วยมือ)
+        ("claimed_via_service", 0),
         ("order_in_payment_review", 0),
         ("payment_claimed", 0),
         # ตัวควบคุม: ออร์เดอร์ยังไม่แจ้งโอน → ด่านไม่ทำงาน → ปล่อยตามปกติ
@@ -315,7 +319,11 @@ async def test_br_p9_a_reservation_whose_buyer_already_claimed_the_transfer_is_n
         inf61_engine, inf61_session_factory, inf61_world, poster_id, reservation_id
     )
     async with inf61_session_factory() as session:
-        if scene == "order_in_payment_review":
+        if scene == "claimed_via_service":
+            await order_service.claim_payment(
+                session, order_id, inf61_world.buyer_a_id, at=BEFORE_EXPIRY
+            )
+        elif scene == "order_in_payment_review":
             await session.execute(
                 update(Order)
                 .where(Order.id == order_id)
@@ -366,6 +374,7 @@ async def test_a_listing_with_an_order_created_through_the_real_path_is_untouche
             reservation_id,
             buyer_user_id=inf61_world.buyer_a_id,
             shipping_address=ADDRESS,
+            terms_version=settings.TERMS_VERSION,
             at=BEFORE_EXPIRY,
         )
         await session.commit()
@@ -589,6 +598,7 @@ async def test_race_job_holds_the_lock_while_create_order_waits_and_create_order
                     reservation_id,
                     buyer_user_id=inf61_world.buyer_a_id,
                     shipping_address=ADDRESS,
+                    terms_version=settings.TERMS_VERSION,
                     at=BEFORE_EXPIRY,
                 )
                 await session.commit()

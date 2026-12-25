@@ -321,6 +321,30 @@ class ReserveRateLimited(AppError):
     message = "คุณจองถี่เกินไป กรุณารอสักครู่"
 
 
+class TermsVersionMismatch(AppError):
+    """409 ของ `POST /orders` — ADR-0038 D3
+
+    ฉบับเงื่อนไขที่แอปส่งมาไม่ตรงกับ `settings.TERMS_VERSION` · ตรวจก่อนอย่างอื่น ไม่สร้างออร์เดอร์
+    การจองยังอยู่ · 🔴 ข้อความและ `details` ห้าม echo ค่าที่ client ส่งมา และห้ามบอกฉบับปัจจุบัน
+    """
+
+    status_code = 409
+    error_code = "TERMS_VERSION_MISMATCH"
+    message = "เงื่อนไขการซื้อขายมีการปรับปรุง กรุณาอัปเดตแอปก่อนสั่งซื้อ"
+
+
+class PaymentClaimRateLimited(AppError):
+    """429 ของเส้น `POST /orders/{order_id}/payment/claim` — ADR-0035 A12-D5 · ADR-0037 D3
+
+    ทรงเดียวกับ `ReserveRateLimited`: raise ผ่าน slowapi เท่านั้น (`error_message=` ตอน decorate)
+    ไม่มี call site ตรง — ขึ้นทะเบียนไว้ให้ catalog ครบ
+    """
+
+    status_code = 429
+    error_code = "PAYMENT_CLAIM_RATE_LIMITED"
+    message = "คุณกดถี่เกินไป กรุณารอสักครู่"
+
+
 class BankStatementNotChecked(AppError):
     """`verify_payment()` ปฏิเสธเพราะ `bank_statement_checked` ยังเป็น `false`
 
