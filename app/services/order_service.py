@@ -1142,7 +1142,8 @@ async def claim_payment(
     * `PAYMENT_REVIEW` = กดซ้ำ → คืนผลเดิม **ไม่เขียนอะไร** (A12-D2)
     * `AWAITING_PAYMENT` (รวมใบที่เลยกำหนด · A12-D3) → INSERT แถว `CLAIMED` + เลื่อนสถานะผ่าน
       `apply_order_transition()` ในทรานแซกชันเดียว
-    * อื่น ๆ → `OrderTransitionNotAllowed` (409)
+    * อื่น ๆ → `OrderTransitionNotAllowed` (409) **ไม่มี `details`** — contract ของเส้นนี้ให้ `details: null`
+      (ต่างจากผู้เรียกอื่นของ exception นี้ที่ใส่ from/to — ห้ามเอามาใส่ที่นี่)
 
     🔴 ไม่รับยอด/เวลาโอน/สลิปจากผู้ซื้อ (A12-D1) — `amount_expected` = `orders.total_amount`
     เวลาคือ `at` ของ server ⇒ ฟังก์ชันนี้ **ไม่มีพารามิเตอร์ที่ client ป้อนค่าได้เลยนอกจาก id**
@@ -1158,14 +1159,7 @@ async def claim_payment(
 
     if order.status is not OrderStatus.PAYMENT_REVIEW:
         if order.status is not OrderStatus.AWAITING_PAYMENT:
-            raise OrderTransitionNotAllowed(
-                details=[
-                    {
-                        "from_status": order.status.value,
-                        "to_status": OrderStatus.PAYMENT_REVIEW.value,
-                    }
-                ]
-            )
+            raise OrderTransitionNotAllowed()
 
         # 🔴 **ตัวแปรชื่อ `payment`** — ตัวสแกน AST ของ test_status_writer_invariant.py จำแนกตาราง
         # จากชื่อตัวแปร (ดู docstring ของ `payment_repository.get_claimed_for_order()`)
@@ -1185,14 +1179,7 @@ async def claim_payment(
                 raise
             # มีแถว payment ที่ยังไม่จบอยู่แล้วทั้งที่ออร์เดอร์ยังรอชำระ = สถานะไม่สอดคล้อง ·
             # ใต้ล็อกคำขอสองตัวไม่ชนกันเอง (ตัวหลังเห็น PAYMENT_REVIEW) ⇒ ห้ามเดาแก้เงียบ ๆ — 409
-            raise OrderTransitionNotAllowed(
-                details=[
-                    {
-                        "from_status": order.status.value,
-                        "to_status": OrderStatus.PAYMENT_REVIEW.value,
-                    }
-                ]
-            ) from exc
+            raise OrderTransitionNotAllowed() from exc
 
         await apply_order_transition(
             session,

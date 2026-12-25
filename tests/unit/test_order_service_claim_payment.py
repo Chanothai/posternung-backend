@@ -13,7 +13,8 @@ import uuid
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -222,9 +223,8 @@ async def test_an_order_past_or_off_the_claim_step_is_409_and_nothing_is_written
     assert order.status is to
     assert await _payments(db_session, order.id) == []
     assert len(await _history_rows(db_session, order.id)) == history_before
-    assert caught.value.details == [
-        {"from_status": to.value, "to_status": OrderStatus.PAYMENT_REVIEW.value}
-    ]
+    # contract ให้ `details: null` ของเส้นนี้ (ต่างจากผู้เรียกอื่นของ exception นี้) — critic M-1
+    assert caught.value.details is None
 
 
 async def test_a_leftover_open_payment_row_is_409_not_a_500(
@@ -378,3 +378,80 @@ async def test_full_lane_claim_reject_returns_the_listing_to_the_next_buyer(
     with pytest.raises(OrderTransitionNotAllowed):
         await _claim(db_session, order, buyer)
     assert len(await _payments(db_session, order.id)) == 1
+
+
+async def test_the_409_for_a_leftover_row_carries_no_details_either(
+    db_session: AsyncSession,
+) -> None:
+    _, _, buyer, order = await _scene(db_session)
+    db_session.add(
+        Payment(
+            order_id=order.id,
+            status=PaymentStatus.AWAITING,
+            amount_expected=order.total_amount,
+        )
+    )
+    await db_session.flush()
+
+    with pytest.raises(OrderTransitionNotAllowed) as caught:
+        await _claim(db_session, order, buyer)
+
+    assert caught.value.details is None
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# critic รอบ 1 — L-1 · L-2
+# ══════════════════════════════════════════════════════════════════════════
+
+
+async def test_a_non_owner_locks_no_row_before_the_404(
+    db_session: AsyncSession,
+) -> None:
+    """L-1 — ด่าน ownership ต้องมาก่อนล็อก: คนนอกยิงรัวไม่มีสิทธิ์ถือ `FOR UPDATE` บนแถวของคนอื่น
+    (ไม่งั้นกลายเป็นช่องให้บล็อกการชำระเงินของคนอื่น)"""
+    _, _, _, order = await _scene(db_session)
+    stranger = await _a_user(db_session, "stranger")
+    seen: list[str] = []
+    conn = db_session.bind.sync_connection
+
+    def _spy(_c, _cur, statement, *_a):
+        seen.append(" ".join(statement.split()).lower())
+
+    event.listen(conn, "before_cursor_execute", _spy)
+    try:
+        with pytest.raises(OrderNotFound):
+            await _claim(db_session, order, stranger)
+    finally:
+        event.remove(conn, "before_cursor_execute", _spy)
+
+    assert seen, "เทสโมฆะ: ไม่มี statement ถูกจับเลย"
+    assert not [s for s in seen if "for update" in s], seen
+
+
+async def test_a_different_constraint_violation_is_not_turned_into_a_409(
+    db_session: AsyncSession,
+) -> None:
+    """L-2 — มีแค่ `uq_open_payment_per_order` ที่แปลเป็น 409 · constraint อื่นต้องไม่ถูกกลืน
+    (ใช้ออร์เดอร์ยอด 0 ⇒ `ck_payments_amount_expected_positive` ชน)"""
+    _, _, buyer, order = await _scene(db_session)
+    await db_session.execute(
+        text(
+            "UPDATE orders SET item_price = 0, shipping_fee = 0, total_amount = 0, "
+            "commission_amount = 0, seller_payout_amount = 0 WHERE id = :id"
+        ),
+        {"id": order.id},
+    )
+    await db_session.refresh(order)
+    assert order.total_amount == 0  # เทสไม่โมฆะ
+
+    with pytest.raises(IntegrityError, match="amount_expected_positive"):
+        await _claim(db_session, order, buyer)
+
+
+def test_the_two_429_messages_are_the_same_in_the_class_and_the_handler_table() -> None:
+    """L-5 — ข้อความ 429 อยู่สองที่ (exception catalog กับตารางใน `app/main.py`) ⇒ ผูกด้วยเทส"""
+    from app.core.exceptions import PaymentClaimRateLimited, ReserveRateLimited
+    from app.main import _RATE_LIMIT_MESSAGES
+
+    for cls in (PaymentClaimRateLimited, ReserveRateLimited):
+        assert _RATE_LIMIT_MESSAGES[cls.error_code] == cls.message

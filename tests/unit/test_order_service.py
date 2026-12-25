@@ -401,15 +401,9 @@ async def test_a_reservation_is_not_expired_once_the_buyer_says_they_transferred
         terms_version=settings.TERMS_VERSION,
         at=NOW,
     )
-    # ผู้ซื้อกด "แจ้งว่าโอนแล้ว"
-    await order_service.apply_order_transition(
-        db_session,
-        order.id,
-        to_status=OrderStatus.PAYMENT_REVIEW,
-        actor_user_id=first_buyer.id,
-        reason=None,
-        at=NOW,
-    )
+    # ผู้ซื้อกด "แจ้งว่าโอนแล้ว" — ผ่าน `claim_payment()` จริง (SCR-08) ไม่ใช่จัดฉากสถานะ
+    await order_service.claim_payment(db_session, order.id, first_buyer.id, at=NOW)
+    assert order.status is OrderStatus.PAYMENT_REVIEW
     # 🔴 การจองถูกพลิกเป็น converted ไปแล้วตอนสร้างออร์เดอร์ — จำลองเคสที่นาฬิกา
     # ยังเดินอยู่ด้วยการคืนสถานะ active เพื่อให้ด่าน BR-P9 เป็นสิ่งเดียวที่กันไว้
     reservation.status = ReservationStatus.active

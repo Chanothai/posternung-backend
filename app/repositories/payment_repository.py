@@ -5,8 +5,10 @@
 `UPDATE payments SET status = ...` และผู้เขียนตัวเดียวคือ `app/services/order_service.py`
 (สไลซ์ A: `verify_payment()` · สไลซ์ B: `reject_payment()` — ทั้งคู่ลงแล้ว)
 
-**INSERT ของ `payments` ยังไม่มีผู้เขียนในรอบนี้** (ADR-0033 D7 — เส้นแจ้งโอนเป็นของ
-`SCR-08`) ⇒ ไฟล์นี้จึงมีแต่ read/UPDATE ไม่มีฟังก์ชันสร้างแถว
+**INSERT ของ `payments` มีผู้เขียนคนเดียวคือ `order_service.claim_payment()`** (SCR-08 ·
+ADR-0035 A12-D1) ⇒ ไฟล์นี้ยังมีแต่ read/UPDATE ไม่มีฟังก์ชันสร้างแถว — ตัวสร้างแถวต้องอยู่ใน
+service เพราะ closed-world ของ `test_status_writer_invariant.py` จำแนก INSERT จากไฟล์ที่เรียก
+`Payment(status=...)`
 """
 
 import uuid

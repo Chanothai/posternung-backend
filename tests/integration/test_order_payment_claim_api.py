@@ -190,9 +190,12 @@ async def test_other_statuses_are_409_with_a_body_that_leaks_no_account(
     res = await client.post(_claim_url(order.id), headers=_auth(me))
 
     assert res.status_code == 409, res.text
-    body = res.json()
-    assert body["error_code"] == "ORDER_TRANSITION_NOT_ALLOWED"
-    assert body["message"] == "เปลี่ยนสถานะคำสั่งซื้อเป็นค่านี้ไม่ได้"
+    # closed-world ทั้งก้อน — contract ให้ `details: null` (critic M-1)
+    assert res.json() == {
+        "error_code": "ORDER_TRANSITION_NOT_ALLOWED",
+        "message": "เปลี่ยนสถานะคำสั่งซื้อเป็นค่านี้ไม่ได้",
+        "details": None,
+    }
     # 409 ต้องไม่พกข้อมูลชำระเงินติดไป (BR-P11 — เส้นเดียวที่คืนเลขบัญชีคือ GET)
     assert "bank_transfer" not in res.text
     assert FAKE_A_ACCOUNT_NO not in res.text
@@ -300,3 +303,19 @@ async def test_the_claim_clock_is_the_server_clock_not_a_header(
     assert res.status_code == 200
     (row,) = await _payment_rows(db_session, order.id)
     assert row.claimed_transferred_at.year == datetime.now(UTC).year
+
+
+async def test_after_a_claim_get_orders_shows_review_and_claimed(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """M-2 — claim จริงแล้วหน้ารายการคำสั่งซื้อต้องเห็น PAYMENT_REVIEW + CLAIMED"""
+    me, order = await _order(db_session)
+    res = await client.post(_claim_url(order.id), headers=_auth(me))
+    assert res.status_code == 200
+
+    listing = (await client.get("/api/v1/orders", headers=_auth(me))).json()["items"]
+
+    (item,) = [i for i in listing if i["id"] == str(order.id)]
+    assert item["status"] == "PAYMENT_REVIEW"
+    assert item["payment_status"] == "CLAIMED"
+    assert item["is_payment_overdue"] is False

@@ -1657,3 +1657,46 @@ def test_the_last_resort_message_points_at_the_audit_file(monkeypatch, capsys) -
     assert order_ops.main() == 1
     err = capsys.readouterr().err
     assert "ตรวจไฟล์ audit ก่อนรันซ้ำ" in err and "commit_unknown" in err
+
+
+async def test_verify_with_both_amounts_shifted_equally_between_rounds_is_refused_at_gate_4(
+    db_session, monkeypatch, tmp_path, capsys
+) -> None:
+    """L-7 — สองยอด (`orders.total_amount` กับ `payments.amount_expected`) เปลี่ยนเท่ากันพร้อมกัน
+    ⇒ ด่าน "ยอดไม่เท่ากัน" ไม่ทำงาน (ยังเท่ากันอยู่) · สิ่งเดียวที่กันคือยอดที่ผูกในแผนของด่าน ④
+    — ผู้รันเทียบ statement กับยอดเดิมแล้วยืนยันยอดใหม่ไม่ได้"""
+    env = await _prod_env(db_session, monkeypatch, tmp_path)
+    order, _, payment = await _order_in(db_session, OrderStatus.PAYMENT_REVIEW, True)
+    kw = dict(bank_statement_checked=True)
+    digest = await _dry_hash(db_session, env, capsys, order, "verify-payment", **kw)
+    await db_session.execute(
+        text("UPDATE payments SET amount_expected = amount_expected + 1 WHERE id = :i"),
+        {"i": payment.id},
+    )
+    await db_session.execute(
+        text(
+            "UPDATE orders SET total_amount = total_amount + 1, "
+            "shipping_fee = shipping_fee + 1, "
+            "seller_payout_amount = seller_payout_amount + 1 WHERE id = :i"
+        ),
+        {"i": order.id},
+    )
+    await db_session.refresh(order)
+    await db_session.refresh(payment)
+    assert order.total_amount == payment.amount_expected  # เทสไม่โมฆะ: ยังเท่ากัน
+    _fresh_totp(env)
+
+    with pytest.raises(PrecheckError, match="--plan-hash ไม่ตรงกับผลคำนวณของรอบนี้"):
+        await _run(
+            db_session,
+            _pargs(
+                env,
+                order,
+                "verify-payment",
+                commit=True,
+                plan_hash=digest,
+                backup=env.backup_ref,
+                **kw,
+            ),
+        )
+    assert not env.audit.exists()
