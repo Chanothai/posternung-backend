@@ -526,6 +526,55 @@
         }
       }
     },
+    "/api/v1/orders/{order_id}/payment": {
+      "get": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Get Order Payment",
+        "description": "ADR-0035 A11-D3 (INF-46) — ข้อมูลชำระเงินของออร์เดอร์ **ตัวเอง** · อ่านอย่างเดียว ไม่ commit\n\n🔴 `no-store` เสมอ — ห้าม cache เลขบัญชี · เส้นเดียวที่คืนเลขบัญชี (BR-P11)",
+        "operationId": "get_order_payment_api_v1_orders__order_id__payment_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderPaymentResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "tags": [
@@ -597,6 +646,46 @@
         ],
         "title": "AdminMeResponse",
         "description": "ผลของ GET /admin/me — operationId getAdminMe."
+      },
+      "BankTransferDetails": {
+        "properties": {
+          "bank_name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Bank Name"
+          },
+          "account_name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Account Name"
+          },
+          "account_no": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "title": "Account No"
+          },
+          "promptpay_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(0[0-9]{9}|[0-9]{15})$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promptpay Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "bank_name",
+          "account_name",
+          "account_no",
+          "promptpay_id"
+        ],
+        "title": "BankTransferDetails",
+        "description": "บัญชีรับโอนของร้าน — ค่าปัจจุบันจาก `platform_settings` ไม่ใช่ snapshot (A11-D6)"
       },
       "FirebaseLoginRequest": {
         "properties": {
@@ -796,6 +885,65 @@
         ],
         "title": "OrderListItem",
         "description": "แถวหนึ่งของ `GET /orders` (SCR-09 · ADR-0035 A7)\n\n🔴 ไม่มีที่อยู่ · commission · payout · ผู้ตัดสินสลิป โดยตั้งใจ (ADR-0020 D5 ชั้น ก)\nห้ามเพิ่มฟิลด์เข้ามาที่นี่ — มีเทส closed-world ของ key ทั้งชุดล็อกไว้\nทุกฟิลด์ required (บางตัว nullable) ตรงกับ contract"
+      },
+      "OrderPaymentResponse": {
+        "properties": {
+          "order_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Order Id"
+          },
+          "order_no": {
+            "type": "string",
+            "maxLength": 20,
+            "title": "Order No"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
+          },
+          "total_amount": {
+            "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Total Amount"
+          },
+          "payment_due_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Due At"
+          },
+          "is_payment_overdue": {
+            "type": "boolean",
+            "title": "Is Payment Overdue"
+          },
+          "bank_transfer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BankTransferDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "order_id",
+          "order_no",
+          "status",
+          "total_amount",
+          "payment_due_at",
+          "is_payment_overdue",
+          "bank_transfer"
+        ],
+        "title": "OrderPaymentResponse"
       },
       "OrderResponse": {
         "properties": {

@@ -67,6 +67,7 @@ from app.core.exceptions import (
     OrderCancellationReasonRequired,
     OrderNotFound,
     OrderTransitionNotAllowed,
+    PaymentDestinationNotConfigured,
     PaymentNotClaimed,
     PaymentRejectionReasonRequired,
     PosterAlreadyReserved,
@@ -101,6 +102,7 @@ from app.repositories import (
     seller_repository,
 )
 from app.schemas.order import OrderListItem, ShippingAddressInput
+from app.schemas.payment import BankTransferDetails, OrderPaymentResponse
 from app.services import poster_service
 
 logger = logging.getLogger(__name__)
@@ -950,6 +952,45 @@ def _first_image_url(snapshot: object) -> str | None:
     return None
 
 
+def is_payment_overdue(
+    status: OrderStatus, due_at: datetime | None, at: datetime
+) -> bool:
+    """ "เลยกำหนดชำระ" — **นิยามเดียวของระบบ** (ADR-0035 A7-D3 · A11-D4)
+
+    ขอบ `<=` ตรงกับ `create_order()` (`reservation.expires_at <= at` = หมดแล้ว) · ไม่มี `due_at`
+    (ออร์เดอร์ไม่มีการจอง) = ไม่เลยกำหนด · ผู้ใช้: `list_my_orders()` ·
+    `shows_payment_destination()` · ห้ามเขียนเงื่อนไขเวลาชุดที่สองที่ไหน
+    """
+    return (
+        status == OrderStatus.AWAITING_PAYMENT and due_at is not None and due_at <= at
+    )
+
+
+def shows_payment_destination(
+    status: OrderStatus, due_at: datetime | None, at: datetime
+) -> bool:
+    """ออร์เดอร์ใบนี้ "เห็นบัญชีรับโอน" ไหม — `AWAITING_PAYMENT` และยังไม่เลยกำหนด (ADR-0035 A11-D4)
+
+    เส้นอ่านของผู้ซื้อ (INF-46 รอบถัดไป) และตัวนับของเส้น operator ต้องเรียกฟังก์ชันนี้ทั้งคู่
+    """
+    return status == OrderStatus.AWAITING_PAYMENT and not is_payment_overdue(
+        status, due_at, at
+    )
+
+
+async def count_orders_showing_payment_destination(
+    session: AsyncSession, *, at: datetime
+) -> int:
+    """จำนวนออร์เดอร์ที่ตอนนี้กำลังเห็นบัญชีรับโอน — dry-run ของ lane `bank_transfer` (A11-D6)
+
+    อ่านอย่างเดียว ไม่ล็อก ไม่เขียน · `at` มาจากนาฬิกาของผู้เรียก (ไม่ใช่ของ client)
+    """
+    rows = await order_repository.list_awaiting_payment_due_dates(session)
+    return sum(
+        1 for status, due_at in rows if shows_payment_destination(status, due_at, at)
+    )
+
+
 async def list_my_orders(
     session: AsyncSession,
     buyer_id: uuid.UUID,
@@ -970,12 +1011,7 @@ async def list_my_orders(
     )
     items: list[OrderListItem] = []
     for order, due_at, payment_status in rows:
-        # ขอบ `<=` ตรงกับ `create_order()` (`reservation.expires_at <= at` = หมดแล้ว)
-        overdue = (
-            order.status == OrderStatus.AWAITING_PAYMENT
-            and due_at is not None
-            and due_at <= at
-        )
+        overdue = is_payment_overdue(order.status, due_at, at)
         items.append(
             OrderListItem(
                 id=order.id,
@@ -996,3 +1032,42 @@ async def list_my_orders(
             )
         )
     return items, total
+
+
+async def get_order_payment(
+    session: AsyncSession,
+    order_id: uuid.UUID,
+    buyer_id: uuid.UUID,
+    *,
+    at: datetime,
+) -> OrderPaymentResponse:
+    """ข้อมูลชำระเงินของออร์เดอร์ตัวเอง — ADR-0035 A11-D3/D4/D5
+
+    🔴 อ่านอย่างเดียว ไม่ล็อก ไม่เขียนสถานะ ไม่ปล่อยของที่หมดเวลา · บัญชีรับโอนอ่านจาก
+    `platform_settings` **เฉพาะเมื่อ** `shows_payment_destination()` เป็นจริง — กรณี null
+    ไม่แตะตารางนั้นเลย · ค่าว่าง/รูปเสียตอนที่ต้องแสดง = 503 ไม่ใช่ 200 บัญชีว่าง
+    """
+    found = await order_repository.get_for_buyer(session, order_id, buyer_id)
+    if found is None:
+        raise OrderNotFound()
+    order, due_at = found
+    bank_transfer: BankTransferDetails | None = None
+    if shows_payment_destination(order.status, due_at, at):
+        value = await platform_setting_repository.get_bank_transfer(session)
+        if value is None:
+            raise PaymentDestinationNotConfigured()
+        bank_transfer = BankTransferDetails(
+            bank_name=value.bank_name,
+            account_name=value.account_name,
+            account_no=value.account_no,
+            promptpay_id=value.promptpay_id,
+        )
+    return OrderPaymentResponse(
+        order_id=order.id,
+        order_no=order.order_no,
+        status=order.status.value,
+        total_amount=order.total_amount,
+        payment_due_at=due_at,
+        is_payment_overdue=is_payment_overdue(order.status, due_at, at),
+        bank_transfer=bank_transfer,
+    )

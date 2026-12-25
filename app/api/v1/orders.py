@@ -21,6 +21,7 @@ from app.schemas.order import (
     PaginatedOrderList,
     ReservationResponse,
 )
+from app.schemas.payment import OrderPaymentResponse
 from app.services import order_service
 
 router = APIRouter(tags=["Orders"])
@@ -120,3 +121,20 @@ async def list_my_orders(
         at=datetime.now(UTC),
     )
     return PaginatedOrderList(items=items, total=total, limit=limit, offset=offset)
+
+
+@router.get("/orders/{order_id}/payment", response_model=OrderPaymentResponse)
+async def get_order_payment(
+    order_id: uuid.UUID,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> OrderPaymentResponse:
+    """ADR-0035 A11-D3 (INF-46) — ข้อมูลชำระเงินของออร์เดอร์ **ตัวเอง** · อ่านอย่างเดียว ไม่ commit
+
+    🔴 `no-store` เสมอ — ห้าม cache เลขบัญชี · เส้นเดียวที่คืนเลขบัญชี (BR-P11)
+    """
+    response.headers["Cache-Control"] = "no-store"
+    return await order_service.get_order_payment(
+        session, order_id, current_user.id, at=datetime.now(UTC)
+    )
