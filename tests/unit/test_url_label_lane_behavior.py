@@ -145,6 +145,18 @@ def _admin_ops_argv(target: str) -> list[str]:
     ]
 
 
+def _platform_settings_ops_argv(target: str) -> list[str]:
+    # ‹INF-46› clear-bank-transfer ไม่มี prompt — main() ไม่แตะ TTY (prompt อยู่ใน dispatch)
+    return [
+        "platform_settings_ops.py",
+        "clear-bank-transfer",
+        "--actor",
+        "admin@example.test",
+        "--target",
+        target,
+    ]
+
+
 def _create_entry_argv(target: str) -> list[str]:
     return ["create_entry.py", "--target", target]
 
@@ -159,6 +171,7 @@ LANE_ARGV = {
     "order_ops": _order_ops_argv,
     "seller_ops": _seller_ops_argv,
     "admin_ops": _admin_ops_argv,
+    "platform_settings_ops": _platform_settings_ops_argv,
     "create_entry": _create_entry_argv,
 }
 

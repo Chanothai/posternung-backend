@@ -293,6 +293,18 @@ class PlatformSettingMissing(AppError):
     message = "ระบบยังตั้งค่าไม่ครบ กรุณาติดต่อผู้ดูแลระบบ"
 
 
+class PaymentDestinationNotConfigured(AppError):
+    """503 ของ `GET /orders/{order_id}/payment` — ADR-0035 A11-D5
+
+    ออร์เดอร์รอชำระอยู่แต่ร้านยังไม่ตั้งบัญชีรับโอน หรือค่าที่ตั้งไว้ใช้ไม่ได้ ·
+    🔴 ข้อความห้าม echo ค่าที่เก็บไว้ · ห้ามตอบ 200 พร้อมบัญชีว่าง (BR-P11 "ค่าว่าง = ล้มเสียงดัง")
+    """
+
+    status_code = 503
+    error_code = "PAYMENT_DESTINATION_NOT_CONFIGURED"
+    message = "ยังไม่พร้อมรับชำระเงิน กรุณาติดต่อร้าน"
+
+
 class ReserveRateLimited(AppError):
     """429 ของเส้น `POST /listings/{poster_id}/reserve` — ADR-0037 **D3**
 
