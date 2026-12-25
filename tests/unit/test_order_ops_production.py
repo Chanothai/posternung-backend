@@ -476,7 +476,12 @@ async def test_a_non_google_admin_is_refused_by_the_gate_not_by_the_lane(
 # A12-D3 — plan-hash เปลี่ยนเมื่อ **แต่ละส่วน** ของแผนเปลี่ยน
 # --------------------------------------------------------------------------
 
-_P1 = ("00000000-0000-0000-0000-0000000000a1", "CLAIMED", "2026-12-25T09:00:00+00:00")
+_P1 = (
+    "00000000-0000-0000-0000-0000000000a1",
+    "CLAIMED",
+    "2026-12-25T09:00:00+00:00",
+    "1500.00",
+)
 
 
 def _plan_args(**over) -> argparse.Namespace:
@@ -501,7 +506,9 @@ def _hash(args=None, **over) -> str:
         order_id=_ORDER_ID,
         from_status="PAYMENT_REVIEW",
         to_status="CANCELLED",
+        total_amount="1500.00",
         payments_state=(_P1,),
+        auto_confirm_due_at=None,
     )
     plan_kw.update(over)
     plan = order_ops.build_plan(args or _plan_args(), **plan_kw)
@@ -514,13 +521,19 @@ _PLAN_CHANGES = {
     "order_id": dict(order_id=uuid.UUID("00000000-0000-0000-0000-00000000b002")),
     "from_status": dict(from_status="AWAITING_SHIPMENT"),
     "to_status": dict(to_status="COMPLETED"),
-    "payment_id": dict(payments_state=(("x" + _P1[0], _P1[1], _P1[2]),)),
-    "payment_status": dict(payments_state=((_P1[0], "REJECTED", _P1[2]),)),
+    "payment_id": dict(payments_state=(("x" + _P1[0], *_P1[1:]),)),
+    "payment_status": dict(payments_state=((_P1[0], "REJECTED", *_P1[2:]),)),
     "payment_updated_at": dict(
-        payments_state=((_P1[0], _P1[1], "2026-12-25T09:00:01+00:00"),)
+        payments_state=((_P1[0], _P1[1], "2026-12-25T09:00:01+00:00", _P1[3]),)
     ),
+    "payment_amount_expected": dict(payments_state=((*_P1[:3], "1500.01"),)),
+    "order_total_amount": dict(total_amount="1500.01"),
+    "auto_confirm_due_at": dict(auto_confirm_due_at="2027-01-01T09:30:00+00:00"),
     "extra_payment_row": dict(
-        payments_state=(_P1, ("00000000-0000-0000-0000-0000000000a2", "VERIFIED", "t"))
+        payments_state=(
+            _P1,
+            ("00000000-0000-0000-0000-0000000000a2", "VERIFIED", "t", "1"),
+        )
     ),
     "no_payment_rows": dict(payments_state=()),
     "reason": dict(args=_plan_args(reason="เหตุผลอื่น")),
@@ -544,6 +557,7 @@ def test_the_plan_hash_is_deterministic_and_is_the_shared_digest_of_an_empty_fil
         order_id=_ORDER_ID,
         from_status="PAYMENT_REVIEW",
         to_status="CANCELLED",
+        total_amount="1500.00",
         payments_state=(_P1,),
     )
     assert _hash() == _hash() == gate.plan_digest(b"", repr(plan))
@@ -551,8 +565,12 @@ def test_the_plan_hash_is_deterministic_and_is_the_shared_digest_of_an_empty_fil
 
 
 def test_the_payment_state_does_not_depend_on_row_order() -> None:
-    a = SimpleNamespace(id="a", status=PaymentStatus.CLAIMED, updated_at=AT)
-    b = SimpleNamespace(id="b", status=PaymentStatus.REJECTED, updated_at=AT)
+    a = SimpleNamespace(
+        id="a", status=PaymentStatus.CLAIMED, updated_at=AT, amount_expected="1"
+    )
+    b = SimpleNamespace(
+        id="b", status=PaymentStatus.REJECTED, updated_at=AT, amount_expected="2"
+    )
     assert order_ops._payments_state([a, b]) == order_ops._payments_state([b, a])
     assert order_ops._payments_state([]) == ()
 
@@ -1046,3 +1064,356 @@ def test_main_requires_an_audit_log_for_commit_on_production(
     with pytest.raises(SystemExit) as exc:
         order_ops.main()
     assert exc.value.code == 2
+
+
+# --------------------------------------------------------------------------
+# critic รอบ 1 — ยอด · auto_confirm_due_at · ไม่มี CLAIMED · ป้าย attribution · main() ชั้นสุดท้าย
+# --------------------------------------------------------------------------
+
+
+async def _set_inspection_days(session: AsyncSession, days: int) -> None:
+    await session.execute(
+        text("UPDATE platform_settings SET value = :v WHERE key = :k"),
+        {"v": str(days), "k": order_service.SETTING_INSPECTION_PERIOD_DAYS},
+    )
+
+
+async def _current_days(session: AsyncSession) -> int:
+    return int(
+        await session.scalar(
+            text("SELECT value FROM platform_settings WHERE key = :k"),
+            {"k": order_service.SETTING_INSPECTION_PERIOD_DAYS},
+        )
+    )
+
+
+_SHIP_KW = {"tracking_no": "TH0000000001", "carrier": "TestExpress"}
+
+
+async def test_ship_prints_the_due_date_and_writes_exactly_that_value(
+    db_session, tmp_path, capsys
+) -> None:
+    admin = await _an_admin(db_session)
+    order, _, _ = await _order_in(db_session, OrderStatus.AWAITING_SHIPMENT, False)
+    days = await _current_days(db_session)
+    expected = AT + timedelta(days=days)
+    common = dict(
+        lane="ship", order_no=order.order_no, actor=admin.email, at=AT, **_SHIP_KW
+    )
+
+    assert (
+        await order_ops.dispatch(db_session, _args(**common), TARGET_LABEL, now=RUN_NOW)
+        == 0
+    )
+    dry = capsys.readouterr().out
+    assert f"auto_confirm_due_at (ที่จะเขียน) : {expected.isoformat()}" in dry
+
+    rc = await order_ops.dispatch(
+        db_session,
+        _args(commit=True, audit_log=tmp_path / "a.jsonl", **common),
+        TARGET_LABEL,
+        now=RUN_NOW,
+    )
+    assert rc == 0 and order.auto_confirm_due_at == expected  # ค่าที่เห็น = ค่าที่เขียน
+    assert await order_service.compute_auto_confirm_due_at(db_session, AT) == expected
+
+
+async def test_the_inspection_period_changed_between_the_rounds_is_refused_at_gate_4(
+    db_session, monkeypatch, tmp_path, capsys
+) -> None:
+    """🔴 mutation: ไม่ผูก `auto_confirm_due_at` เข้าแผน — critic probe: dry-run ตอน 7 → แก้เป็น 1 → commit ผ่าน"""
+    env = await _prod_env(db_session, monkeypatch, tmp_path)
+    order, _, _ = await _order_in(db_session, OrderStatus.AWAITING_SHIPMENT, False)
+    await _set_inspection_days(db_session, 7)
+    digest = await _dry_hash(db_session, env, capsys, order, "ship", **_SHIP_KW)
+    await _set_inspection_days(db_session, 1)
+    _fresh_totp(env)
+
+    with pytest.raises(PrecheckError, match="--plan-hash ไม่ตรงกับผลคำนวณของรอบนี้"):
+        await _run(
+            db_session,
+            _pargs(
+                env,
+                order,
+                "ship",
+                commit=True,
+                plan_hash=digest,
+                backup=env.backup_ref,
+                **_SHIP_KW,
+            ),
+        )
+    assert order.status is OrderStatus.AWAITING_SHIPMENT and not env.audit.exists()
+
+
+async def test_the_inspection_period_changed_after_planning_is_refused_after_the_lock(
+    db_session, tmp_path, monkeypatch, capsys
+) -> None:
+    """🔴 mutation: ถอดการตรวจ due ซ้ำหลังล็อก — ถ้าถอด ship จะสำเร็จด้วยวันที่ที่ผู้รันไม่เคยเห็น"""
+    admin = await _an_admin(db_session)
+    order, _, _ = await _order_in(db_session, OrderStatus.AWAITING_SHIPMENT, False)
+    await _set_inspection_days(db_session, 7)
+    audit = tmp_path / "a.jsonl"
+    seen, conn, spy = _spy(db_session)
+    marker: list[int] = []
+    real = order_service.compute_auto_confirm_due_at
+    calls: list[int] = []
+
+    async def _sneaky(session, at):
+        value = await real(session, at)
+        calls.append(1)
+        if len(calls) == 1:  # ครั้งแรก = ตอนสร้างแผน — คนอื่นแก้ค่าทันทีหลังจากนั้น
+            await _set_inspection_days(session, 1)
+            marker.append(len(seen))
+        return value
+
+    monkeypatch.setattr(order_service, "compute_auto_confirm_due_at", _sneaky)
+    try:
+        rc = await order_ops.dispatch(
+            db_session,
+            _args(
+                lane="ship",
+                order_no=order.order_no,
+                actor=admin.email,
+                commit=True,
+                audit_log=audit,
+                at=AT,
+                **_SHIP_KW,
+            ),
+            TARGET_LABEL,
+            now=RUN_NOW,
+        )
+    finally:
+        event.remove(conn, "before_cursor_execute", spy)
+
+    assert rc == 1 and marker
+    assert "inspection_period_days" in capsys.readouterr().err
+    records = _lines(audit)
+    assert [r["phase"] for r in records] == ["intent", "failed"]
+    assert records[-1]["error"] == "PrecheckError"
+    assert not [
+        s for s in seen[marker[0] :] if s.startswith(("UPDATE", "INSERT", "DELETE"))
+    ]
+
+
+async def test_the_dry_run_shows_the_amounts_and_verify_says_which_amount_to_find(
+    db_session, monkeypatch, tmp_path, capsys
+) -> None:
+    env = await _prod_env(db_session, monkeypatch, tmp_path)
+    order, _, payment = await _order_in(db_session, OrderStatus.PAYMENT_REVIEW, True)
+    capsys.readouterr()
+    rc = await _run(
+        db_session,
+        _pargs(env, order, "verify-payment", bank_statement_checked=True),
+    )
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert f"ยอดออร์เดอร์ (total_amount) : {order.total_amount} บาท" in out
+    assert f"(amount_expected) {payment.amount_expected} บาท" in out
+    assert (
+        f"ยอดที่ต้องเห็นใน bank statement ก่อนยืนยัน : {payment.amount_expected} บาท"
+        in out
+    )
+    assert "attribution" not in out  # production: ผ่านด่าน ①② ไม่ใช่ attribution
+    assert "google-only + TOTP" in out
+
+
+async def test_dev_keeps_the_attribution_label_and_other_lanes_do_not_print_the_statement_line(
+    db_session, capsys
+) -> None:
+    admin = await _an_admin(db_session)
+    order, _, _ = await _order_in(db_session, OrderStatus.SHIPPED, False)
+    rc = await order_ops.dispatch(
+        db_session,
+        _args(lane="complete", order_no=order.order_no, actor=admin.email),
+        TARGET_LABEL,
+        now=RUN_NOW,
+    )
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "attribution ไม่ใช่ authentication" in out
+    assert "bank statement" not in out and "auto_confirm_due_at" not in out
+
+
+@pytest.mark.parametrize("field", ["amount_expected", "total_amount"])
+async def test_an_amount_changed_between_the_rounds_is_refused_at_gate_4(
+    db_session, monkeypatch, tmp_path, capsys, field: str
+) -> None:
+    """🔴 mutation: ถอดยอดออกจากแผน — ผู้รันเทียบ statement กับยอดหนึ่งแล้วยืนยันอีกยอดหนึ่งได้"""
+    env = await _prod_env(db_session, monkeypatch, tmp_path)
+    order, _, payment = await _order_in(db_session, OrderStatus.PAYMENT_REVIEW, True)
+    kw = dict(bank_statement_checked=True)
+    digest = await _dry_hash(db_session, env, capsys, order, "verify-payment", **kw)
+    if field == "amount_expected":
+        await db_session.execute(
+            text(
+                "UPDATE payments SET amount_expected = amount_expected + 1 WHERE id = :i"
+            ),
+            {"i": payment.id},
+        )
+    else:
+        await db_session.execute(
+            text(
+                "UPDATE orders SET total_amount = total_amount + 1, "
+                "shipping_fee = shipping_fee + 1, "
+                "seller_payout_amount = seller_payout_amount + 1 WHERE id = :i"
+            ),
+            {"i": order.id},
+        )
+    await db_session.refresh(
+        order
+    )  # รอบ commit จริงเป็นคนละโปรเซส — ไม่มี identity map ค้างค่าเก่า
+    _fresh_totp(env)
+
+    with pytest.raises(PrecheckError, match="--plan-hash ไม่ตรงกับผลคำนวณของรอบนี้"):
+        await _run(
+            db_session,
+            _pargs(
+                env,
+                order,
+                "verify-payment",
+                commit=True,
+                plan_hash=digest,
+                backup=env.backup_ref,
+                **kw,
+            ),
+        )
+    assert not env.audit.exists()
+
+
+async def test_an_order_total_changed_after_planning_is_refused_after_the_lock(
+    db_session, tmp_path, monkeypatch, capsys
+) -> None:
+    admin = await _an_admin(db_session)
+    order, _, _ = await _order_in(db_session, OrderStatus.PAYMENT_REVIEW, True)
+    audit = tmp_path / "a.jsonl"
+    real = payment_repository.list_for_order
+
+    async def _sneaky(session, order_id, *, for_update=False):
+        rows = await real(session, order_id, for_update=for_update)
+        if not for_update:
+            await session.execute(
+                text(
+                    "UPDATE orders SET total_amount = total_amount + 1, "
+                    "shipping_fee = shipping_fee + 1, "
+                    "seller_payout_amount = seller_payout_amount + 1 WHERE id = :i"
+                ),
+                {"i": order.id},
+            )
+        return rows
+
+    monkeypatch.setattr(payment_repository, "list_for_order", _sneaky)
+    rc = await order_ops.dispatch(
+        db_session,
+        _args(
+            lane="verify-payment",
+            order_no=order.order_no,
+            actor=admin.email,
+            commit=True,
+            audit_log=audit,
+            bank_statement_checked=True,
+        ),
+        TARGET_LABEL,
+        now=RUN_NOW,
+    )
+    assert rc == 1 and "ยอดออร์เดอร์เปลี่ยนระหว่างรอบนี้" in capsys.readouterr().err
+    assert _lines(audit)[-1]["error"] == "PrecheckError"
+
+
+@pytest.mark.parametrize("lane", ["verify-payment", "reject-payment"])
+async def test_a_lane_with_no_claimed_payment_is_refused_before_the_gate(
+    db_session, monkeypatch, tmp_path, capsys, lane: str
+) -> None:
+    """🔴 mutation: ถอดด่าน CLAIMED — ถ้าถอด จะไปถึง gate (ซึ่งเทสนี้ทำให้ระเบิด) หรือได้ข้อความอื่น"""
+
+    async def _boom(*_a, **_k):
+        raise AssertionError("ต้องปฏิเสธก่อนเข้า production_gate()")
+
+    monkeypatch.setattr(gate, "production_gate", _boom)
+    admin = await _make_admin(db_session)
+    order, _, _ = await _order_in(db_session, OrderStatus.PAYMENT_REVIEW, False)
+    kw = SCENARIOS[lane][2]
+    ns = _args(
+        lane=lane,
+        order_no=order.order_no,
+        actor=admin.email,
+        target="production",
+        commit=True,
+        audit_log=tmp_path / "a.jsonl",
+        **kw,
+    )
+    ns.plan_hash, ns.backup_ref, ns.allow_overwrite = None, None, []
+    rc = await _run(db_session, ns)
+    assert rc == 1
+    assert "ไม่มีแถวการชำระเงินสถานะ CLAIMED" in capsys.readouterr().err
+    assert not (tmp_path / "a.jsonl").exists()
+    assert order.status is OrderStatus.PAYMENT_REVIEW
+
+
+async def test_a_decided_payment_is_not_claimed_either(
+    db_session, tmp_path, capsys
+) -> None:
+    """ตัดสินไปแล้ว (VERIFIED) ก็ไม่ใช่ CLAIMED — ปฏิเสธด้วยข้อความเดียวกัน"""
+    admin = await _an_admin(db_session)
+    order, _, payment = await _order_in(db_session, OrderStatus.PAYMENT_REVIEW, True)
+    await db_session.execute(
+        text(
+            "UPDATE payments SET status = 'VERIFIED', bank_statement_checked = true, "
+            "verified_by = :u WHERE id = :i"
+        ),
+        {"u": admin.id, "i": payment.id},
+    )
+    rc = await order_ops.dispatch(
+        db_session,
+        _args(
+            lane="verify-payment",
+            order_no=order.order_no,
+            actor=admin.email,
+            bank_statement_checked=True,
+        ),
+        TARGET_LABEL,
+        now=RUN_NOW,
+    )
+    assert rc == 1
+    assert "ไม่มีแถวการชำระเงินสถานะ CLAIMED" in capsys.readouterr().err
+
+
+def test_main_has_a_last_resort_catch_that_prints_only_the_exception_type(
+    monkeypatch, capsys
+) -> None:
+    async def _boom(_args, _label, *, now) -> int:
+        raise ValueError("ข้อความลับที่ห้ามหลุด 0812345678")
+
+    monkeypatch.setattr(order_ops, "_load_env", lambda _t: None)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
+    monkeypatch.setattr(order_ops, "run", _boom)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "order_ops.py",
+            "complete",
+            "--order-no",
+            "PN-261225-0001",
+            "--actor",
+            "admin@example.test",
+            "--at",
+            "2020-01-01T00:00:00+07:00",
+        ],
+    )
+    assert order_ops.main() == 1
+    err = capsys.readouterr().err
+    assert "ValueError" in err and "ข้อความลับ" not in err and "0812345678" not in err
+
+
+def test_at_has_no_default_so_two_rounds_cannot_drift_silently() -> None:
+    """`--at` required และไม่มี default เป็นเวลาปัจจุบัน (ADR-0010 D5) ⇒ `at` ที่เข้าแผน = ค่าที่คนพิมพ์"""
+    parser = order_ops.build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["complete", "--order-no", "PN-261225-0001", "--actor", "x"])
+
+
+def test_the_docstring_states_that_a_commit_failure_is_commit_unknown() -> None:
+    doc = order_ops.__doc__ or ""
+    assert '`phase="commit_unknown"`' in doc
+    assert "service raise หรือ `commit()` ล้ม)" not in doc
+    assert "เฉพาะ `--target dev|sit`" in doc  # OD-3 จำกัดที่ dev/sit

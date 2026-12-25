@@ -797,7 +797,8 @@ def test_network_error_on_connect_is_reported_without_a_traceback(
     rc = order_ops.main()
 
     assert rc == 1
-    assert "Connection refused" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "OSError" in err and "Connection refused" not in err  # ชื่อชนิดเท่านั้น
 
 
 def test_postgres_driver_error_on_connect_never_echoes_credentials(

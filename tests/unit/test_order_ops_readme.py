@@ -272,3 +272,12 @@ async def order_ops_dispatch(db_session, admin, order, lane, tmp_path, kw) -> in
         TARGET_LABEL,
         now=RUN_NOW,
     )
+
+
+def test_the_readme_tells_the_owner_to_compare_the_amount_with_the_statement_before_commit() -> (
+    None
+):
+    assert "เทียบยอดกับ bank statement ก่อนขั้น commit" in TEXT
+    assert "ยอดที่ต้องเห็นใน bank statement ก่อนยืนยัน" in TEXT
+    assert "auto_confirm_due_at" in TEXT and "amount_expected" in TEXT
+    assert TEXT.index("เทียบยอดกับ bank statement") < TEXT.index("# 3ก. commit")

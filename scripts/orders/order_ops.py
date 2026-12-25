@@ -54,7 +54,11 @@ subprocess เหมือน `poster_ops.py` — เหตุผลที่ `p
 (คนละ venv คนละด่าน import-time) ไม่มีในเส้นเหล่านี้ ทุกเส้นอยู่ใน process/venv เดียวกัน
 และแชร์ด่าน `assert_target()` จุดเดียวกันอยู่แล้ว
 
-## 🔴 OD-3 — `--actor` คือ attribution ไม่ใช่ authentication
+## 🔴 OD-3 — `--actor` คือ attribution ไม่ใช่ authentication (**เฉพาะ `--target dev|sit`**)
+
+‹แก้ 2026-12-25 · SCR-08› ย่อหน้านี้ใช้กับ dev/sit เท่านั้น — บน **production** ผู้สั่งต้องผ่าน
+`production_gate()` ด่าน ① (แอดมิน provider google-only) และ ② (TOTP) จึงเป็น authentication
+จริงและสคริปต์ไม่พิมพ์ป้ายนี้บนจอ · ที่เหลือของย่อหน้าอธิบายเหตุผลเดิมของ INF-41 สำหรับ dev/sit:
 
 `--actor <email>` ถูก lookup เป็น `users.id` แล้วบังคับว่าต้อง `is_admin` — แต่ **นี่คือ
 attribution ไม่ใช่ authentication** ตัวยืนยันตัวตนจริงที่ปกป้องเส้นทางนี้อยู่คือ
@@ -99,10 +103,11 @@ dev/sit ใช้ด่านเดิมของ lane (actor `is_admin` · ไ
 ## audit สองจังหวะ (มติเจ้าของ)
 
 `--commit` เขียน audit **สองบรรทัด**: `phase="intent"` **ก่อน**เรียก service ·
-`phase="committed"` **หลัง** `session.commit()` สำเร็จ · ถ้าระหว่างนั้นล้มเหลว (service
-raise หรือ `commit()` ล้ม) → `session.rollback()` + เขียน `phase="failed"` พร้อม
-`error=<ชื่อคลาส exception>` (**ไม่มี message** — ป้องกันข้อความ error รั่ว PII/detail
-ลง log) แล้ว exit 1 · ถ้าเขียน `phase="intent"` เองไม่สำเร็จ (`AuditWriteFailed`) →
+`phase="committed"` **หลัง** `session.commit()` สำเร็จ · ถ้าระหว่างนั้นล้มเหลว →
+`session.rollback()` + เขียนบรรทัดปิดพร้อม `error=<ชื่อคลาส exception>` (**ไม่มี message** —
+ป้องกันข้อความ error รั่ว PII/detail ลง log) แล้ว exit 1: **service raise / ตรวจแผนซ้ำไม่ผ่าน =
+`phase="failed"`** (ไม่ได้เขียน DB แน่) · **`commit()` เองล้ม = `phase="commit_unknown"`**
+(DB อาจเขียนแล้ว — ห้ามอ่านเป็น failed) · ถ้าเขียน `phase="intent"` เองไม่สำเร็จ (`AuditWriteFailed`) →
 **ไม่เรียก service เลย ไม่แตะ DB** (ทรงเดียวกับ `grant_admin.py` D6-b: "เขียนร่องรอย
 ไม่ได้ ต้องไม่มีผลข้างเคียงเกิดขึ้น")
 
@@ -165,14 +170,26 @@ README_HEADING_COMMITTED_AUDIT_FAILED = (
 )
 
 
-def _payments_state(payments) -> tuple[tuple[str, str, str], ...]:
-    """(id · สถานะ · `updated_at`) ของทุกแถว `payments` ของออร์เดอร์ — ส่วนหนึ่งของแผน (A12-D3)
+def _payments_state(payments) -> tuple[tuple[str, str, str, str], ...]:
+    """(id · สถานะ · `updated_at` · `amount_expected`) ของทุกแถว `payments` — ส่วนของแผน (A12-D3)
 
-    ไม่มีจำนวนเงิน ไม่มีข้อมูลผู้ซื้อ · เรียงตาม id ให้ผลคงที่
+    ยอดเป็นของออร์เดอร์ ไม่ใช่ข้อมูลส่วนบุคคลของผู้ซื้อ · เรียงตาม id ให้ผลคงที่
     """
     return tuple(
-        sorted((str(p.id), p.status.value, p.updated_at.isoformat()) for p in payments)
+        sorted(
+            (
+                str(p.id),
+                p.status.value,
+                p.updated_at.isoformat(),
+                str(p.amount_expected),
+            )
+            for p in payments
+        )
     )
+
+
+def _has_claimed(payments_state) -> bool:
+    return any(row[1] == "CLAIMED" for row in payments_state)
 
 
 def build_plan(
@@ -181,12 +198,15 @@ def build_plan(
     order_id: uuid.UUID,
     from_status: str,
     to_status: str,
-    payments_state: tuple[tuple[str, str, str], ...],
+    total_amount: str,
+    payments_state: tuple[tuple[str, str, str, str], ...],
+    auto_confirm_due_at: str | None = None,
 ) -> tuple:
     """แผนของรอบนี้ (A12-D3) — ทุกอย่างที่ถ้าเปลี่ยนแล้วผู้รันต้องได้ดูใหม่
 
-    lane · subcommand · ออร์เดอร์ (id และ order_no) · สถานะเดิม/ใหม่ · แถว payments ที่เกี่ยว ·
-    ค่าที่ผู้รันพิมพ์ (เหตุผล · ขนส่ง · เลขพัสดุ · เวลา · ติ๊กบัญชีธนาคาร) — ค่าเหล่านี้เข้า
+    lane · subcommand · ออร์เดอร์ (id และ order_no) · สถานะเดิม/ใหม่ · ยอดออร์เดอร์ ·
+    แถว payments ที่เกี่ยว (รวม `amount_expected`) · `auto_confirm_due_at` ที่คำนวณได้ (เฉพาะ
+    `ship`) · ค่าที่ผู้รันพิมพ์ (เหตุผล · ขนส่ง · เลขพัสดุ · เวลา · ติ๊กบัญชีธนาคาร) — ค่าเหล่านี้เข้า
     hash เท่านั้น ไม่ลง stdout/audit (เหตุผลคือข้อความถึงผู้ซื้อ)
     """
     return (
@@ -196,7 +216,9 @@ def build_plan(
         args.order_no,
         from_status,
         to_status,
+        total_amount,
         payments_state,
+        auto_confirm_due_at,
         getattr(args, "reason", None),
         getattr(args, "carrier", None),
         getattr(args, "tracking_no", None),
@@ -221,6 +243,10 @@ def _report(
     target_label: str,
     plan_hash: str,
     committed: bool,
+    target: str,
+    total_amount: str,
+    payments_state: tuple[tuple[str, str, str, str], ...],
+    auto_confirm_due_at: datetime | None,
 ) -> None:
     print()
     print("=" * 72)
@@ -230,8 +256,27 @@ def _report(
     print(f"สถานะ : {from_status} → {to_status}")
     # 🔴 พิมพ์ user_id ไม่ใช่อีเมล — stdout ของ `docker exec` ถูก redirect/paste ลงแชทบ่อย
     # ให้ stdout กับไฟล์ audit พูดภาษาเดียวกัน (มติเจ้าของ GATE 3 · security-baseline §2)
-    print(f"actor_user_id (attribution ไม่ใช่ authentication) : {actor_user_id}")
+    # ป้าย "attribution ไม่ใช่ authentication" พิมพ์เฉพาะ dev/sit — บน production ตัวตนผ่านด่าน ①②
+    # (google-only + TOTP) จึงเป็น authentication จริง ห้ามพิมพ์ป้ายที่โกหก
+    if target == "production":
+        print(f"actor_user_id (ผ่านด่าน google-only + TOTP) : {actor_user_id}")
+    else:
+        print(f"actor_user_id (attribution ไม่ใช่ authentication) : {actor_user_id}")
     print(f"at : {at.isoformat()}")
+    # ทุกค่าที่จะถูกเขียนหรือถูกยืนยันต้องขึ้นจอ (A12-D3) — ยอดและวันครบกำหนดเป็นส่วนของ plan-hash
+    print(f"ยอดออร์เดอร์ (total_amount) : {total_amount} บาท")
+    for _pid, status, _updated, expected in payments_state:
+        print(
+            f"การชำระเงิน {status} : ยอดที่ต้องได้รับ (amount_expected) {expected} บาท"
+        )
+    if lane == "verify-payment":
+        claimed = [row[3] for row in payments_state if row[1] == "CLAIMED"]
+        print(
+            "🔴 ยอดที่ต้องเห็นใน bank statement ก่อนยืนยัน : "
+            f"{', '.join(claimed)} บาท — เทียบกับ statement จริงก่อนใส่ --commit"
+        )
+    if auto_confirm_due_at is not None:
+        print(f"auto_confirm_due_at (ที่จะเขียน) : {auto_confirm_due_at.isoformat()}")
     print(f"plan-hash : {plan_hash}")
     print()
     if not committed:
@@ -246,7 +291,10 @@ async def _recheck_after_lock(
     order_id: uuid.UUID,
     *,
     from_status: str,
-    payments_state: tuple[tuple[str, str, str], ...],
+    total_amount: str,
+    payments_state: tuple[tuple[str, str, str, str], ...],
+    auto_confirm_due_at: datetime | None,
+    at: datetime,
 ) -> None:
     """A12-D4 — ล็อก `posters → orders` ผ่านประตูของ service แล้วตรวจว่าแผนยังจริงก่อนเขียนอะไร
 
@@ -263,6 +311,8 @@ async def _recheck_after_lock(
             f"ออร์เดอร์เปลี่ยนสถานะระหว่างรอบนี้ (แผน {from_status} → ตอนนี้ "
             f"{locked_order.status.value}) — รัน dry-run ใหม่"
         )
+    if str(locked_order.total_amount) != total_amount:
+        raise PrecheckError("ยอดออร์เดอร์เปลี่ยนระหว่างรอบนี้ — รัน dry-run ใหม่")
     locked_payments = await payment_repository.list_for_order(
         session, order_id, for_update=True
     )
@@ -270,6 +320,14 @@ async def _recheck_after_lock(
         raise PrecheckError(
             "แถวการชำระเงินของออร์เดอร์เปลี่ยนระหว่างรอบนี้ — รัน dry-run ใหม่"
         )
+    if auto_confirm_due_at is not None:
+        # `inspection_period_days` อ่านจาก platform_settings ตอน commit — ตรวจว่ายังได้ค่าเดิมที่เห็นบนจอ
+        due_now = await order_service.compute_auto_confirm_due_at(session, at)
+        if due_now != auto_confirm_due_at:
+            raise PrecheckError(
+                "วันครบกำหนดยืนยันอัตโนมัติ (inspection_period_days) เปลี่ยนระหว่างรอบนี้ "
+                "— รัน dry-run ใหม่"
+            )
 
 
 async def dispatch(
@@ -293,6 +351,7 @@ async def dispatch(
     from app.core.state_machine import is_order_transition_allowed
     from app.models.enums import OrderStatus
     from app.repositories import order_repository, payment_repository
+    from app.services import order_service
     from app.services.order_service import (
         complete_order,
         reject_payment,
@@ -335,12 +394,33 @@ async def dispatch(
     payments_state = _payments_state(
         await payment_repository.list_for_order(session, order_id)
     )
+    # verify/reject ทำงานกับแถว CLAIMED เท่านั้น — ไม่มี = ปฏิเสธก่อนเข้า gate พร้อมบอกเหตุ (A12-D3)
+    if args.lane in ("verify-payment", "reject-payment") and not _has_claimed(
+        payments_state
+    ):
+        print(
+            f"🔴 เส้นนี้จะถูกปฏิเสธ: ออร์เดอร์ {args.order_no} ไม่มีแถวการชำระเงินสถานะ CLAIMED "
+            "(ผู้ซื้อยังไม่แจ้งโอน หรือถูกตัดสินไปแล้ว) — ไม่มีอะไรให้ยืนยัน/ปฏิเสธ",
+            file=sys.stderr,
+        )
+        return 1
+
+    total_amount = str(order.total_amount)
+    auto_confirm_due_at = (
+        await order_service.compute_auto_confirm_due_at(session, args.at)
+        if args.lane == "ship"
+        else None
+    )
     plan = build_plan(
         args,
         order_id=order_id,
         from_status=from_status,
         to_status=to_status,
+        total_amount=total_amount,
         payments_state=payments_state,
+        auto_confirm_due_at=(
+            auto_confirm_due_at.isoformat() if auto_confirm_due_at else None
+        ),
     )
     digest = plan_hash_of(plan)
 
@@ -382,6 +462,10 @@ async def dispatch(
         target_label=target_label,
         plan_hash=digest,
         committed=args.commit,
+        target=target,
+        total_amount=total_amount,
+        payments_state=payments_state,
+        auto_confirm_due_at=auto_confirm_due_at,
     )
 
     if not args.commit:
@@ -416,7 +500,13 @@ async def dispatch(
     commit_started = False
     try:
         await _recheck_after_lock(
-            session, order_id, from_status=from_status, payments_state=payments_state
+            session,
+            order_id,
+            from_status=from_status,
+            total_amount=total_amount,
+            payments_state=payments_state,
+            auto_confirm_due_at=auto_confirm_due_at,
+            at=args.at,
         )
         if args.lane == "verify-payment":
             await verify_payment(
@@ -525,7 +615,8 @@ def build_parser() -> argparse.ArgumentParser:
             required=True,
             metavar="<อีเมลแอดมินผู้สั่ง>",
             help="อีเมลของผู้สั่ง — lookup users.id แล้วบังคับ is_admin "
-            "🔴 attribution ไม่ใช่ authentication (ดู docstring หัวไฟล์)",
+            "🔴 dev/sit: attribution ไม่ใช่ authentication · production: ผ่านด่าน ①② "
+            "(ดู docstring หัวไฟล์)",
         )
         sp.add_argument(
             "--at",
@@ -661,7 +752,18 @@ def main() -> int:
     except OSError as exc:
         # ต่อ DB ไม่ติดระดับเครือข่าย — precheck ผ่านถูกต้องแล้ว ที่พังคือ network
         # ข้อความชั้นนี้เป็นของ socket/DNS ไม่มี username/รหัสผ่านปนมาด้วย
-        print(f"ต่อ database ไม่ได้ (target={args.target}): {exc}", file=sys.stderr)
+        # ชื่อชนิดเท่านั้น (ข้อความของ OSError ไม่รับประกันว่าไม่มีค่า) · แยกไฟล์/สิทธิ์ออกจากเครือข่าย
+        if isinstance(exc, (PermissionError, FileNotFoundError, IsADirectoryError)):
+            print(
+                f"เข้าถึงไฟล์/ไดเรกทอรีไม่ได้ ({type(exc).__name__}) — ตรวจสิทธิ์และ path ของ "
+                "--audit-log / --backup-ref / ไฟล์ secret",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"ติดต่อระบบ/เครือข่ายไม่ได้ (target={args.target}): {type(exc).__name__}",
+                file=sys.stderr,
+            )
         return 1
     except (PostgresError, SQLAlchemyError) as exc:
         # ‹INF-51 · มติ 2 GATE 1› `resolve_admin_actor()`/`order_repository.*` ใน
@@ -674,6 +776,11 @@ def main() -> int:
             f"ต่อ database ไม่ได้ (target={args.target}): {type(exc).__name__}",
             file=sys.stderr,
         )
+        return 1
+    except Exception as exc:  # noqa: BLE001
+        # 🔴 ชั้นสุดท้าย: ไม่ปล่อย traceback หลุดออกไป — ข้อความ exception ใด ๆ อาจฝังค่าที่ไม่ควรเห็น
+        # (ทรงเดียวกับ `platform_settings_ops.main()`) · พิมพ์ได้แค่ชื่อชนิด
+        print(f"ล้มเหลวที่ไม่คาดคิด ({type(exc).__name__})", file=sys.stderr)
         return 1
 
 

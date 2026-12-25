@@ -873,6 +873,19 @@ async def reject_payment(
     return result
 
 
+async def compute_auto_confirm_due_at(session: AsyncSession, at: datetime) -> datetime:
+    """วันครบกำหนดยืนยันอัตโนมัติของออร์เดอร์ที่ส่งเมื่อ `at` — **สูตรที่เดียว** (ADR-0020 A4-D1)
+
+    `ship_order()` เขียนค่านี้ลงแถว · `scripts/orders/order_ops.py` เรียกตัวเดียวกันเพื่อพิมพ์/ผูกเข้า
+    plan-hash/ตรวจซ้ำหลังล็อก (ADR-0015 A12-D3) — ห้ามก๊อปสูตรไปที่อื่น · หน่วยเป็นวันปฏิทิน
+    (ADR-0032 D9) · อ่านจาก `platform_settings` ซึ่งเปลี่ยนได้ระหว่างรอบ จึงต้องผูกเข้าแผน
+    """
+    inspection_period_days = await platform_setting_repository.get_int(
+        session, SETTING_INSPECTION_PERIOD_DAYS
+    )
+    return at + timedelta(days=inspection_period_days)
+
+
 async def ship_order(
     session: AsyncSession,
     order_id: uuid.UUID,
@@ -899,9 +912,7 @@ async def ship_order(
     if not (tracking_no or "").strip():
         raise TrackingNoRequired()
 
-    inspection_period_days = await platform_setting_repository.get_int(
-        session, SETTING_INSPECTION_PERIOD_DAYS
-    )
+    auto_confirm_due_at = await compute_auto_confirm_due_at(session, at)
 
     order = await apply_order_transition(
         session,
@@ -914,7 +925,7 @@ async def ship_order(
     order.tracking_no = tracking_no.strip()
     order.carrier = carrier
     order.shipped_at = at
-    order.auto_confirm_due_at = at + timedelta(days=inspection_period_days)
+    order.auto_confirm_due_at = auto_confirm_due_at
     await session.flush()
     return order
 
