@@ -153,6 +153,7 @@ async def validation_error_handler(
 _RATE_LIMIT_MESSAGES = {
     "LOGIN_RATE_LIMITED": "พยายามเข้าสู่ระบบบ่อยเกินไป กรุณาลองใหม่ภายหลัง",
     "RESERVE_RATE_LIMITED": "คุณจองถี่เกินไป กรุณารอสักครู่",
+    "PAYMENT_CLAIM_RATE_LIMITED": "คุณกดถี่เกินไป กรุณารอสักครู่",
 }
 
 

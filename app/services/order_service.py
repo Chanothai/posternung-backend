@@ -39,9 +39,9 @@ app/services/poster_service.py     ← ประตูของเครื่�
   INF-41 สไลซ์ A — `ship_order()` เขียนค่านี้ตอนเข้า `SHIPPED` (ADR-0032 D9: วัน
   ปฏิทิน ไม่ใช้ `business_days.py`) ถ้อยคำเดิมตรงนี้พูดถึงสองคอลัมน์รวมกัน
   ซึ่งไม่จริงอีกต่อไปตั้งแต่ตอนนี้
-* **`payments` มีผู้เขียน `UPDATE` แล้ว — `verify_payment()` + `reject_payment()`**
-  (INF-41 สไลซ์ A + B · ADR-0033 D5) `INSERT` ยังไม่มีผู้เขียนในรอบนี้เหมือนเดิม
-  (ADR-0033 D7 — เส้นแจ้งโอนเป็นของ SCR-08)
+* **`payments` มีผู้เขียนแล้วทั้งสองทิศ** — `UPDATE`: `verify_payment()` + `reject_payment()`
+  (INF-41 · ADR-0033 D5) · `INSERT`: `claim_payment()` (SCR-08 สไลซ์ A · ADR-0035 A12) ·
+  ผู้เขียนทุกทิศอยู่ไฟล์นี้ไฟล์เดียว
 * **ไม่มี worker ส่งแจ้งเตือน** (AC-8) — แถวใน `notification_outbox` ค้างไว้ก่อน
   ตามเจตนาของ outbox pattern
 * **`verify_payment()` / `reject_payment()` / `ship_order()` / `complete_order()`
@@ -77,8 +77,10 @@ from app.core.exceptions import (
     ReservationNotActive,
     ReservationNotFound,
     SellerProfileNotFound,
+    TermsVersionMismatch,
     TrackingNoRequired,
 )
+from app.core.config import settings
 from app.core.state_machine import is_order_transition_allowed
 from app.models.enums import (
     DeliveryConfirmActor,
@@ -171,10 +173,7 @@ async def _transfer_claimed_for(
     กดแจ้งโอนเมื่อไหร่ = **หยุดนาฬิกาจองทันที** listing ค้างที่ `reserved`
     รอแอดมินตัดสิน **ห้ามปล่อยกลับ `available` อัตโนมัติ**
 
-    วันนี้ยังไม่มีเส้นทางที่ทำให้เงื่อนไขนี้เป็นจริง (เส้นแจ้งโอนเป็นของ SCR-08 และ
-    รอบนี้ไม่สร้างแถว `payments` เลย) — เขียนไว้ตั้งแต่แรกด้วยเหตุผลเดียวกับ
-    `poster_service._pending_charge_for()`: ให้รอบที่มีเส้นทางจริงเป็นการ *เติมโค้ด*
-    ไม่ใช่ *รื้อ* · 🔴 **ด่านนี้ต้องอยู่ที่เส้น lazy-expire ด้วย ไม่ใช่อยู่แค่ใน
+    เส้นทางที่ทำให้เงื่อนไขนี้เป็นจริงคือ `claim_payment()` (SCR-08) · 🔴 **ด่านนี้ต้องอยู่ที่เส้น lazy-expire ด้วย ไม่ใช่อยู่แค่ใน
     scheduler** เพราะ lazy-expire เป็นเส้นทางที่สองที่ปล่อยของได้จริง (ADR-0033 D4)
     """
     claimed = await session.scalar(
@@ -416,9 +415,15 @@ async def create_order(
     *,
     buyer_user_id: uuid.UUID,
     shipping_address: ShippingAddressInput,
+    terms_version: str,
     at: datetime,
 ) -> Order:
     """สร้างออร์เดอร์จากการจองที่ยัง `active` — **ไม่ `commit`**
+
+    🔴 **`terms_version` เป็น keyword-only และ required — ตรวจก่อนอย่างอื่นทั้งหมด** (ADR-0038 D3) ·
+    ไม่ตรงกับ `settings.TERMS_VERSION` = `TermsVersionMismatch` (409) **ก่อนอ่านการจอง/ล็อกอะไร**
+    ⇒ การจองยังอยู่ ไม่มีแถวถูกสร้าง · ฉบับที่ผ่านตรวจถูกบันทึกลงออร์เดอร์พร้อม `at` (เวลา server)
+    ในทรานแซกชันเดียวกับแถวออร์เดอร์ (D2) · ผู้ยอมรับคือ `buyer_id`
 
     ลำดับล็อก `posters → orders` เหมือนกันทั้งไฟล์ (ADR-0033 D3) · การจองถูกพลิก
     เป็น `converted` ในทรานแซกชันเดียวกัน ⇒ ในเส้นทางปกติ **ไม่มีแถว `active`
@@ -437,6 +442,9 @@ async def create_order(
     **ในทรานแซกชันเดียวกับที่ล็อก `posters`** (สมอ + ลำดับล็อกเดิม ADR-0033 D3
     ไม่เปลี่ยน) — ถ้าเป็น optional จะมีเส้นทางสร้างออร์เดอร์ที่ไม่มีที่อยู่ได้เงียบ ๆ
     """
+    if terms_version != settings.TERMS_VERSION:
+        raise TermsVersionMismatch()
+
     reservation = await reservation_repository.get_by_id(session, reservation_id)
     if reservation is None:
         raise ReservationNotFound()
@@ -499,6 +507,8 @@ async def create_order(
         item_image_urls={"urls": poster_service.public_image_urls(poster)},
         item_verification_status=poster.verification_status,
         item_reference_note=poster.reference_note,
+        terms_version=terms_version,
+        terms_accepted_at=at,
     )
     session.add(order)
 
@@ -689,6 +699,29 @@ async def apply_order_transition(
 # ผู้เรียกคุม transaction boundary เหมือนฟังก์ชันอื่นทุกตัวในไฟล์นี้
 
 
+async def lock_poster_then_order(
+    session: AsyncSession, order_id: uuid.UUID
+) -> tuple[Poster, Order]:
+    """ล็อก `posters → orders` ตามลำดับเดียวของระบบ (ADR-0033 D3) แล้วคืนทั้งสองแถวที่โหลดใหม่
+
+    **ไม่เขียนสถานะใด ๆ** — เป็นแค่ตัวล็อก · ผู้เรียกที่ต้องการ "ล็อกก่อนแล้วตรวจว่าแผนยังจริง"
+    (`scripts/orders/order_ops.py` · ADR-0015 A12-D4) ใช้ตัวนี้แทนการล็อกเอง
+    เพื่อไม่ให้มีลำดับล็อกที่สองในระบบ
+    """
+    poster_id = await order_repository.get_poster_id(session, order_id)
+    if poster_id is None:
+        raise OrderNotFound()
+
+    poster = await poster_repository.get_for_update(session, poster_id)
+    if poster is None:  # pragma: no cover — FK RESTRICT กันไว้แล้ว
+        raise PosterNotFound()
+
+    order = await order_repository.get_for_update(session, order_id)
+    if order is None:  # pragma: no cover — อ่าน poster_id ของมันได้แปลว่ามีแถว
+        raise OrderNotFound()
+    return poster, order
+
+
 async def _lock_order_and_check_transition(
     session: AsyncSession, order_id: uuid.UUID, *, to_status: OrderStatus
 ) -> tuple[Poster, Order]:
@@ -708,17 +741,7 @@ async def _lock_order_and_check_transition(
     ปลอดภัยเพราะทรานแซกชันเดียวกันถือ lock อยู่แล้ว (ทรงเดียวกับที่
     `apply_listing_transition()` ล็อก poster ซ้ำหลังจากนี้ในเส้น `reject_payment()`)
     """
-    poster_id = await order_repository.get_poster_id(session, order_id)
-    if poster_id is None:
-        raise OrderNotFound()
-
-    poster = await poster_repository.get_for_update(session, poster_id)
-    if poster is None:  # pragma: no cover — FK RESTRICT กันไว้แล้ว
-        raise PosterNotFound()
-
-    order = await order_repository.get_for_update(session, order_id)
-    if order is None:  # pragma: no cover — อ่าน poster_id ของมันได้แปลว่ามีแถว
-        raise OrderNotFound()
+    poster, order = await lock_poster_then_order(session, order_id)
 
     if not is_order_transition_allowed(order.status, to_status):
         raise OrderTransitionNotAllowed(
@@ -860,6 +883,19 @@ async def reject_payment(
     return result
 
 
+async def compute_auto_confirm_due_at(session: AsyncSession, at: datetime) -> datetime:
+    """วันครบกำหนดยืนยันอัตโนมัติของออร์เดอร์ที่ส่งเมื่อ `at` — **สูตรที่เดียว** (ADR-0020 A4-D1)
+
+    `ship_order()` เขียนค่านี้ลงแถว · `scripts/orders/order_ops.py` เรียกตัวเดียวกันเพื่อพิมพ์/ผูกเข้า
+    plan-hash/ตรวจซ้ำหลังล็อก (ADR-0015 A12-D3) — ห้ามก๊อปสูตรไปที่อื่น · หน่วยเป็นวันปฏิทิน
+    (ADR-0032 D9) · อ่านจาก `platform_settings` ซึ่งเปลี่ยนได้ระหว่างรอบ จึงต้องผูกเข้าแผน
+    """
+    inspection_period_days = await platform_setting_repository.get_int(
+        session, SETTING_INSPECTION_PERIOD_DAYS
+    )
+    return at + timedelta(days=inspection_period_days)
+
+
 async def ship_order(
     session: AsyncSession,
     order_id: uuid.UUID,
@@ -886,9 +922,7 @@ async def ship_order(
     if not (tracking_no or "").strip():
         raise TrackingNoRequired()
 
-    inspection_period_days = await platform_setting_repository.get_int(
-        session, SETTING_INSPECTION_PERIOD_DAYS
-    )
+    auto_confirm_due_at = await compute_auto_confirm_due_at(session, at)
 
     order = await apply_order_transition(
         session,
@@ -901,7 +935,7 @@ async def ship_order(
     order.tracking_no = tracking_no.strip()
     order.carrier = carrier
     order.shipped_at = at
-    order.auto_confirm_due_at = at + timedelta(days=inspection_period_days)
+    order.auto_confirm_due_at = auto_confirm_due_at
     await session.flush()
     return order
 
@@ -1034,23 +1068,17 @@ async def list_my_orders(
     return items, total
 
 
-async def get_order_payment(
-    session: AsyncSession,
-    order_id: uuid.UUID,
-    buyer_id: uuid.UUID,
-    *,
-    at: datetime,
+async def _build_order_payment_response(
+    session: AsyncSession, row: order_repository.OrderListRow, *, at: datetime
 ) -> OrderPaymentResponse:
-    """ข้อมูลชำระเงินของออร์เดอร์ตัวเอง — ADR-0035 A11-D3/D4/D5
+    """ประกอบ `OrderPaymentResponse` — **ทางเดียว** ของทั้ง `GET .../payment` และ
+    `POST .../payment/claim` (ADR-0035 A12-D4: สองเส้นต้องตอบรูปเดียวกันเสมอ)
 
-    🔴 อ่านอย่างเดียว ไม่ล็อก ไม่เขียนสถานะ ไม่ปล่อยของที่หมดเวลา · บัญชีรับโอนอ่านจาก
-    `platform_settings` **เฉพาะเมื่อ** `shows_payment_destination()` เป็นจริง — กรณี null
-    ไม่แตะตารางนั้นเลย · ค่าว่าง/รูปเสียตอนที่ต้องแสดง = 503 ไม่ใช่ 200 บัญชีว่าง
+    อ่านอย่างเดียว · บัญชีรับโอนอ่านจาก `platform_settings` **เฉพาะเมื่อ**
+    `shows_payment_destination()` เป็นจริง — กรณี null ไม่แตะตารางนั้นเลย · ค่าว่าง/รูปเสียตอนที่
+    ต้องแสดง = 503 ไม่ใช่ 200 บัญชีว่าง
     """
-    found = await order_repository.get_for_buyer(session, order_id, buyer_id)
-    if found is None:
-        raise OrderNotFound()
-    order, due_at = found
+    order, due_at, payment_status = row
     bank_transfer: BankTransferDetails | None = None
     if shows_payment_destination(order.status, due_at, at):
         value = await platform_setting_repository.get_bank_transfer(session)
@@ -1069,5 +1097,100 @@ async def get_order_payment(
         total_amount=order.total_amount,
         payment_due_at=due_at,
         is_payment_overdue=is_payment_overdue(order.status, due_at, at),
+        payment_status=payment_status.value if payment_status else None,
+        cancellation_reason=order.cancellation_reason,
         bank_transfer=bank_transfer,
     )
+
+
+async def get_order_payment(
+    session: AsyncSession,
+    order_id: uuid.UUID,
+    buyer_id: uuid.UUID,
+    *,
+    at: datetime,
+) -> OrderPaymentResponse:
+    """ข้อมูลชำระเงินของออร์เดอร์ตัวเอง — ADR-0035 A11-D3/D4/D5 · A12-D4
+
+    🔴 อ่านอย่างเดียว ไม่ล็อก ไม่เขียนสถานะ ไม่ปล่อยของที่หมดเวลา
+    """
+    row = await order_repository.get_for_buyer(session, order_id, buyer_id)
+    if row is None:
+        raise OrderNotFound()
+    return await _build_order_payment_response(session, row, at=at)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# เส้นแจ้งโอน — `POST /orders/{order_id}/payment/claim` (SCR-08 · ADR-0035 Amendment 12)
+# ══════════════════════════════════════════════════════════════════════════
+
+
+async def claim_payment(
+    session: AsyncSession,
+    order_id: uuid.UUID,
+    buyer_id: uuid.UUID,
+    *,
+    at: datetime,
+) -> OrderPaymentResponse:
+    """ผู้ซื้อแจ้งว่าโอนแล้ว — **ผู้ INSERT `payments` คนเดียวของระบบ** (ADR-0033 D7 · A3 ·
+    ADR-0035 A12-D1..D3) — **ไม่ `commit`**
+
+    ลำดับ: ownership (404 เหมือน GET) → ล็อก `posters → orders` ผ่าน `lock_poster_then_order()`
+    (ลำดับเดียวกับ `scripts/orders/order_ops.py` ที่ตามด้วย `payments`) → ตัดสินจากสถานะ
+    **ใต้ล็อก**:
+
+    * `PAYMENT_REVIEW` = กดซ้ำ → คืนผลเดิม **ไม่เขียนอะไร** (A12-D2)
+    * `AWAITING_PAYMENT` (รวมใบที่เลยกำหนด · A12-D3) → INSERT แถว `CLAIMED` + เลื่อนสถานะผ่าน
+      `apply_order_transition()` ในทรานแซกชันเดียว
+    * อื่น ๆ → `OrderTransitionNotAllowed` (409) **ไม่มี `details`** — contract ของเส้นนี้ให้ `details: null`
+      (ต่างจากผู้เรียกอื่นของ exception นี้ที่ใส่ from/to — ห้ามเอามาใส่ที่นี่)
+
+    🔴 ไม่รับยอด/เวลาโอน/สลิปจากผู้ซื้อ (A12-D1) — `amount_expected` = `orders.total_amount`
+    เวลาคือ `at` ของ server ⇒ ฟังก์ชันนี้ **ไม่มีพารามิเตอร์ที่ client ป้อนค่าได้เลยนอกจาก id**
+    การแจ้งเป็นการอ้างของผู้ซื้อ ไม่ใช่หลักฐานว่าเงินเข้า (ADR-0029 D3)
+    """
+    if await order_repository.get_for_buyer(session, order_id, buyer_id) is None:
+        raise OrderNotFound()
+
+    _, order = await lock_poster_then_order(session, order_id)
+    # อ่านซ้ำใต้ล็อก — `buyer_id` ไม่เปลี่ยนหลังสร้าง แต่ด่านนี้ไม่ควรพึ่งข้อเท็จจริงนั้น
+    if order.buyer_id != buyer_id:
+        raise OrderNotFound()
+
+    if order.status is not OrderStatus.PAYMENT_REVIEW:
+        if order.status is not OrderStatus.AWAITING_PAYMENT:
+            raise OrderTransitionNotAllowed()
+
+        # 🔴 **ตัวแปรชื่อ `payment`** — ตัวสแกน AST ของ test_status_writer_invariant.py จำแนกตาราง
+        # จากชื่อตัวแปร (ดู docstring ของ `payment_repository.get_claimed_for_order()`)
+        payment = Payment(
+            order_id=order.id,
+            status=PaymentStatus.CLAIMED,
+            amount_expected=order.total_amount,
+            claimed_transferred_at=at,
+        )
+        try:
+            # savepoint — IntegrityError ต้องไม่ทำให้ทรานแซกชันนอก (ที่ถือล็อก) พังทั้งก้อน
+            async with session.begin_nested():
+                session.add(payment)
+                await session.flush()
+        except IntegrityError as exc:
+            if "uq_open_payment_per_order" not in str(exc.orig):
+                raise
+            # มีแถว payment ที่ยังไม่จบอยู่แล้วทั้งที่ออร์เดอร์ยังรอชำระ = สถานะไม่สอดคล้อง ·
+            # ใต้ล็อกคำขอสองตัวไม่ชนกันเอง (ตัวหลังเห็น PAYMENT_REVIEW) ⇒ ห้ามเดาแก้เงียบ ๆ — 409
+            raise OrderTransitionNotAllowed() from exc
+
+        await apply_order_transition(
+            session,
+            order_id,
+            to_status=OrderStatus.PAYMENT_REVIEW,
+            actor_user_id=buyer_id,
+            reason="buyer claimed transfer",
+            at=at,
+        )
+
+    row = await order_repository.get_for_buyer(session, order_id, buyer_id)
+    if row is None:  # pragma: no cover — ล็อกแถวนี้อยู่ในทรานแซกชันนี้
+        raise OrderNotFound()
+    return await _build_order_payment_response(session, row, at=at)

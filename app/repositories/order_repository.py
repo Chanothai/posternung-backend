@@ -31,6 +31,23 @@ class OrderListRow(NamedTuple):
     latest_payment_status: PaymentStatus | None
 
 
+def _latest_payment_status():
+    """สถานะ payment = แถว **ล่าสุด** ของออร์เดอร์ (`created_at desc, id desc`) — นิยามเดียว
+
+    ใช้ทั้ง `list_for_buyer()` (`GET /orders`) และ `get_for_buyer()` (`GET .../payment` ·
+    `POST .../payment/claim`) ⇒ `payment_status` ของสองหน้าไม่มีวันเห็นไม่ตรงกัน
+    (ADR-0035 A12-D4 — ห้ามคำนวณชุดที่สอง)
+    """
+    return (
+        select(Payment.status)
+        .where(Payment.order_id == Order.id)
+        .order_by(Payment.created_at.desc(), Payment.id.desc())
+        .limit(1)
+        .correlate(Order)
+        .scalar_subquery()
+    )
+
+
 async def list_awaiting_payment_due_dates(
     session: AsyncSession,
 ) -> list[tuple[OrderStatus, datetime | None]]:
@@ -51,19 +68,20 @@ async def list_awaiting_payment_due_dates(
 
 async def get_for_buyer(
     session: AsyncSession, order_id: uuid.UUID, buyer_id: uuid.UUID
-) -> tuple[Order, datetime | None] | None:
-    """ออร์เดอร์ใบเดียวของผู้ซื้อคนนั้น + `reservations.expires_at` — **อ่านอย่างเดียว ไม่ล็อก**
+) -> OrderListRow | None:
+    """ออร์เดอร์ใบเดียวของผู้ซื้อคนนั้น + `reservations.expires_at` + สถานะ payment ล่าสุด
+    — **อ่านอย่างเดียว ไม่ล็อก**
 
     🔴 `buyer_id` อยู่ใน query เอง (ไม่ใช่เช็คทีหลัง) — ของคนอื่นกับไม่มีอยู่จึงให้ผลเดียวกัน
     คือ `None` ตั้งแต่ชั้นนี้ ไม่มีโอกาสที่ชั้นบนลืมเช็ค (ADR-0035 A7-D4)
     """
     stmt = (
-        select(Order, Reservation.expires_at)
+        select(Order, Reservation.expires_at, _latest_payment_status())
         .outerjoin(Reservation, Reservation.id == Order.reservation_id)
         .where(Order.id == order_id, Order.buyer_id == buyer_id)
     )
     row = (await session.execute(stmt)).first()
-    return (row[0], row[1]) if row else None
+    return OrderListRow(*row) if row else None
 
 
 async def list_for_buyer(
@@ -76,16 +94,8 @@ async def list_for_buyer(
     (`created_at desc, id desc`) เพราะหนึ่งออร์เดอร์มีหลายแถวได้ · ไม่อ่านนาฬิกาที่นี่
     — การตัดสิน "เลยกำหนด" เป็นของ service (ADR-0035 A7-D3)
     """
-    latest_payment_status = (
-        select(Payment.status)
-        .where(Payment.order_id == Order.id)
-        .order_by(Payment.created_at.desc(), Payment.id.desc())
-        .limit(1)
-        .correlate(Order)
-        .scalar_subquery()
-    )
     stmt = (
-        select(Order, Reservation.expires_at, latest_payment_status)
+        select(Order, Reservation.expires_at, _latest_payment_status())
         .outerjoin(Reservation, Reservation.id == Order.reservation_id)
         .where(Order.buyer_id == buyer_id)
         .order_by(Order.created_at.desc(), Order.id.desc())

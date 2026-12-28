@@ -29,11 +29,11 @@ lookup ด้วยอีเมล → ต้องเป็น `is_admin` อ�
 
 ## `require_google_only` — INF-41 ตั้งใจไม่บังคับบน sit
 
-`order_ops.dispatch()` เรียก `resolve_admin_actor(..., require_google_only=(target ==
-"production"))` — บน `dev`/`sit` ด่าน google-only **ไม่บังคับ** (มติเดิมของ INF-41 OD-3:
-`--actor` เป็น attribution ไม่ใช่ authentication ในช่วง Closed Beta) ส่วนบน `production`
-ผ่าน `_production_gate.production_gate()` ซึ่งส่ง `require_google_only=True` เสมอ
-(ADR-0015 A3-D3 ①)
+`order_ops.dispatch()` เรียก `resolve_admin_actor(..., require_google_only=False)` เฉพาะ
+บน `dev`/`sit` — ด่าน google-only **ไม่บังคับ** (มติเดิมของ INF-41 OD-3: `--actor` เป็น
+attribution ไม่ใช่ authentication ในช่วง Closed Beta · ADR-0015 A12-D6) ส่วนบน `production`
+`dispatch()` ไม่ resolve เอง — ผ่าน `_production_gate.production_gate()` ซึ่งส่ง
+`require_google_only=True` เสมอ (ADR-0015 A3-D3 ①) แล้วใช้ actor จากผลของ gate (A12-D5)
 """
 
 from __future__ import annotations
@@ -110,8 +110,8 @@ async def resolve_admin_actor(
 ) -> "User":
     """แปลงอีเมล `--actor` → `User` ที่ยืนยันแล้วว่าเป็นแอดมิน (+ google-only ถ้าขอ)
 
-    ใช้โดย `order_ops.dispatch()` (`require_google_only=target=="production"` — INF-41
-    OD-3) และ `_production_gate.production_gate()` (`require_google_only=True` เสมอ —
+    ใช้โดย `order_ops.dispatch()` (เฉพาะ dev/sit ที่ `require_google_only=False` — INF-41
+    OD-3 · A12-D6) และ `_production_gate.production_gate()` (`require_google_only=True` เสมอ —
     ADR-0015 A3-D3 ①) **ไม่ใช่** โดย `grant_admin.py` (ดู docstring หัวไฟล์)
     """
     from app.repositories import user_repository

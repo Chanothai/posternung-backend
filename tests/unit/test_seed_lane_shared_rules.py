@@ -835,7 +835,8 @@ def test_main_of_every_lane_wires_assert_target_to_this_runs_values(module) -> N
 # --------------------------------------------------------------------------
 # INF-44 A3-D4 — ทุกเส้นที่มี --target ต้องเรียก production_gate() ที่ไหนสักที่
 # ในโมดูล ไม่ว่า target=="production" จะถูกเปิดสำหรับเส้นนั้นแล้วหรือยัง (manual/
-# correction ผ่านด่านครบ · อีกห้าเส้น + order_ops ถูกปฏิเสธที่ด่าน 0 ของมันเอง) —
+# correction · seller · admin · split · create · photo · bank_transfer · order_ops ผ่านด่านครบ ·
+# เส้นที่ยังไม่อยู่ใน PRODUCTION_LANES ถูกปฏิเสธที่ด่าน 0 ของมันเอง) —
 # นี่คือกลไกที่ทำให้การเปิดเส้นถัดไปเป็นแค่การแก้ PRODUCTION_LANES บรรทัดเดียว
 # แทนที่จะต้องเขียน `if target == "production"` กระจายอยู่ 7 ไฟล์
 # --------------------------------------------------------------------------

@@ -70,17 +70,20 @@ def test_reservation_response_fields_match_the_contract_exactly() -> None:
     )
 
 
-def test_order_create_request_requires_reservation_id_and_shipping_address() -> None:
+def test_order_create_request_requires_reservation_id_shipping_address_and_terms_version() -> (
+    None
+):
     assert set(OrderCreateRequest.model_fields) == {
         "reservation_id",
         "shipping_address",
+        "terms_version",
     }
     required = {
         name
         for name, field in OrderCreateRequest.model_fields.items()
         if field.is_required()
     }
-    assert required == {"reservation_id", "shipping_address"}
+    assert required == {"reservation_id", "shipping_address", "terms_version"}
 
 
 def test_shipping_address_input_required_fields_match_the_contract() -> None:

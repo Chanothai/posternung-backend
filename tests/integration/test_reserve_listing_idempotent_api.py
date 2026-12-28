@@ -23,6 +23,7 @@ from httpx import AsyncClient
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from app.core.config import settings
 from app.core import security
 from app.models.enums import PosterCondition, PosterStatus, ReservationStatus
 from app.models.order import Order
@@ -190,6 +191,7 @@ async def test_the_buyer_with_a_live_order_gets_buyer_has_live_order_and_others_
             "/api/v1/orders",
             headers=_auth(buyer_id),
             json={
+                "terms_version": settings.TERMS_VERSION,
                 "reservation_id": reserved.json()["id"],
                 "shipping_address": _ADDRESS_BODY,
             },
