@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     # ความถูกต้องไม่ขึ้นกับคาบ — คาบกำหนดแค่ว่าป้าย "จองอยู่" ค้างเกินเวลาได้นานเท่าไร
     RESERVATION_RELEASE_INTERVAL_SECONDS: int = Field(default=0, ge=0)
 
+    # ---- ยกเลิกออร์เดอร์ที่ไม่ชำระ (ADR-0034 Amendment 2 A2-D2 · INF-62) ----
+    # ช่วงรอเป็นนาทีนับจากกำหนดชำระ · 🔴 `0` = **ปิดขั้นยกเลิก ไม่ใช่ยกเลิกทันที** (default ในโค้ด)
+    # · compose ของ SIT/production ให้ค่าเริ่ม 60 · รันในลูปของตัวปล่อยการจอง ⇒
+    # `RESERVATION_RELEASE_INTERVAL_SECONDS=0` ปิดขั้นนี้ด้วย
+    UNPAID_ORDER_CANCEL_GRACE_MINUTES: int = Field(default=0, ge=0)
+
     # ---- Rate limit ของเส้นจอง (ADR-0037 D3 · D6 · มติเจ้าของ 2026-09-15 ที่ GATE 3) ----
     # 🔴 **นี่คือบ้านเดียวของตัวเลขนี้** — ห้ามก๊อปไปเขียนซ้ำใน decorator หรือในเทส
     # (รอบแรกของ SCR-07 เลข `10` ถูกก๊อปไว้ 3 ที่ และ `code-critic` จับได้ว่าถ้าปรับอัตรา

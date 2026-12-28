@@ -24,7 +24,7 @@
 
 ทุกเส้น dry-run เป็นค่าเริ่มต้น (ไม่พิมพ์ `--commit` = ไม่เรียก service ไม่แตะ DB เลย)
 `--target dev|sit|production` — **production เปิดแล้ว** ผ่าน `production_gate()` ด่าน ①–⑧ (ADR-0015
-Amendment 12 · `SCR-08`) ดู §production ข้างล่าง · เปิดเฉพาะ 4 เส้นนี้ ไม่มีเส้นยกเลิกออร์เดอร์ (`BL-193`)
+Amendment 12 · `SCR-08`) ดู §production ข้างล่าง · เปิดเฉพาะ 4 เส้นนี้ ไม่มีเส้นยกเลิกออร์เดอร์ (ใบที่ไม่ชำระถูกยกเลิกเอง — ดู §ยกเลิกอัตโนมัติ)
 
 ## ข้อจำกัดที่รู้ตัว
 
@@ -88,7 +88,8 @@ Amendment 12 · `SCR-08`) ดู §production ข้างล่าง · เป
   บอกว่าทำไมและต้องทำอะไรต่อ · **ห้ามใส่บันทึกภายใน** · และ**ติดต่อผู้ซื้อก่อนกดเสมอ** (§concierge ข้างบน)
 - lane นี้**ไม่พิมพ์และไม่บันทึกชื่อ ที่อยู่ เบอร์โทรของผู้ซื้อ** ทั้ง stdout และ audit — ถ้าต้องดูช่องทางติดต่อ
   ให้ query `order_shipping_details` เองแบบ read-only นอกสคริปต์ (ขั้น 5 ด้านล่างไม่แตะตารางนั้น)
-- **ไม่มี subcommand ยกเลิกออร์เดอร์ที่ไม่ใช่การปฏิเสธสลิป** (`BL-193` · ยังไม่ทำ)
+- **ไม่มี subcommand ยกเลิกออร์เดอร์ที่ไม่ใช่การปฏิเสธสลิป** — ใบ `AWAITING_PAYMENT` ที่ไม่ชำระถูกยกเลิกโดยตัวรัน
+  (§ยกเลิกอัตโนมัติ) ส่วนใบที่แจ้งโอนแล้วใช้ `reject-payment`
 
 รันบน production host (`ssh deploy@<prod-host>`) — DB ไม่ publish port:
 
@@ -261,3 +262,36 @@ service · `phase="committed"` หลัง commit สำเร็จ — ไม
 ทุกบรรทัดมี `plan_hash` · `backup_ref` · `image_tag` (สองตัวหลัง = `null` บน dev/sit) ผ่าน `append_audit_line()` ตัวเดียวกับ
 `grant_admin.py` (`scripts/_audit.py`) — **ไม่มี email / DATABASE_URL / password ในบรรทัด
 ไหนเลย**
+
+## ยกเลิกอัตโนมัติ — ออร์เดอร์ที่ไม่ชำระ (INF-62 · ADR-0034 A2)
+
+ตัวรันใน `app` ยกเลิกออร์เดอร์ `AWAITING_PAYMENT` ที่เลยกำหนดชำระครบ
+`UNPAID_ORDER_CANCEL_GRACE_MINUTES` (SIT/production = 60 · `0` = ปิด) และไม่มีแถว `payments`
+แล้วคืนโปสเตอร์เป็น `available` · **ย้อนไม่ได้** · ใบที่มีแถว `payments` ไม่ถูกยกเลิก และมี `WARNING`
+ใน log ครั้งเดียวต่อการรันของ process (`docker logs <app> | grep "payment row exists"`)
+
+**ก่อน deploy production ครั้งแรก** (AC-8) ดูรายการด้วย SQL อ่านอย่างเดียวนี้ (แก้ `60` ให้ตรงกับช่วงรอที่จะใช้):
+
+```sql
+BEGIN TRANSACTION READ ONLY;
+SELECT o.order_no,
+       r.expires_at                                   AS due_at,
+       r.expires_at + g.grace                         AS cancel_after,
+       coalesce(r.expires_at <= now() - g.grace, false)
+         AND count(p.id) = 0                          AS will_cancel,
+       r.status                                       AS reservation_status,
+       po.status                                      AS poster_status,
+       count(p.id)                                    AS payment_rows
+  FROM orders o
+ CROSS JOIN (SELECT interval '60 minutes' AS grace) g
+  JOIN posters po          ON po.id = o.poster_id
+  LEFT JOIN reservations r ON r.id = o.reservation_id
+  LEFT JOIN payments p     ON p.order_id = o.id
+ WHERE o.status = 'AWAITING_PAYMENT'
+ GROUP BY o.id, r.id, po.id, g.grace
+ ORDER BY r.expires_at NULLS LAST;
+ROLLBACK;
+```
+
+`will_cancel = true` = ถูกยกเลิกในรอบแรกหลัง deploy · `payment_rows > 0` บนใบ `AWAITING_PAYMENT` คือข้อมูลผิดปกติ ต้องดูด้วยคน ·
+`will_cancel = true` แต่ `poster_status` ไม่ใช่ `reserved` = ยกเลิกไม่สำเร็จและขึ้น `ERROR` ใน log ทุกรอบ ต้องดูด้วยคนเช่นกัน

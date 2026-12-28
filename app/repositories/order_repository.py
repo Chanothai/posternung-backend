@@ -66,6 +66,23 @@ async def list_awaiting_payment_due_dates(
     return [(status, due_at) for status, due_at in (await session.execute(stmt)).all()]
 
 
+async def list_awaiting_payment_work(
+    session: AsyncSession,
+) -> list[tuple[uuid.UUID, datetime | None]]:
+    """(order_id, กำหนดชำระ) ของทุกใบ `AWAITING_PAYMENT` เรียงตาม id — ใบงานของตัวยกเลิก (INF-62)
+
+    🔴 **กรองด้วยสถานะอย่างเดียว ห้ามเติมเงื่อนไขเวลา** (ADR-0034 A2-D3) · อ่านโดยไม่ล็อก
+    จึงอาจเก่าได้ — ผู้ตัดสินคือ `order_service.cancel_unpaid_order()` ซึ่งอ่านใหม่ใต้ล็อก
+    """
+    stmt = (
+        select(Order.id, Reservation.expires_at)
+        .outerjoin(Reservation, Reservation.id == Order.reservation_id)
+        .where(Order.status == OrderStatus.AWAITING_PAYMENT)
+        .order_by(Order.id)
+    )
+    return [(order_id, due_at) for order_id, due_at in await session.execute(stmt)]
+
+
 async def get_for_buyer(
     session: AsyncSession, order_id: uuid.UUID, buyer_id: uuid.UUID
 ) -> OrderListRow | None:

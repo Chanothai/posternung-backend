@@ -149,8 +149,9 @@ def fake_loop(monkeypatch: pytest.MonkeyPatch):
     spy = _Spy()
     spy.started = asyncio.Event()
 
-    async def _loop(session_factory, *, interval_seconds):
+    async def _loop(session_factory, *, interval_seconds, cancel_grace_minutes):
         spy.interval = interval_seconds
+        spy.cancel_grace_minutes = cancel_grace_minutes
         spy.started.set()
         try:
             await asyncio.Event().wait()
