@@ -951,12 +951,12 @@ docker compose -p posternung-sit -f docker-compose.yml -f docker-compose.sit.yml
 🔴 **เปิดแล้วเฉพาะ `manual_entry.py` · `correction_entry.py` · `split_entry.py` · `create_entry.py`
 (สองตัวหลัง: ADR-0015 Amendment 8 / INF-52 — §5 เส้นที่ 6 และ 9) · `photo_entry.py`
 (ADR-0015 Amendment 10 / INF-59 — §5 เส้นที่ 8) · `scripts/sellers/seller_ops.py` ·
-`scripts/admins/admin_ops.py`** (เซตจริงอ่านจาก `PRODUCTION_LANES` ใน `scripts/_production_gate.py` ·
+`scripts/admins/admin_ops.py` · `scripts/orders/order_ops.py`** (เซตจริงอ่านจาก `PRODUCTION_LANES` ใน `scripts/_production_gate.py` ·
 lane `seller` เปิดโดย ADR-0015 Amendment 6 / INF-47 — คำสั่งอยู่ที่ `scripts/sellers/README.md` · lane `admin`
-เปิดโดย ADR-0015 Amendment 7 / INF-55 — คำสั่งอยู่ที่ `scripts/admins/README.md` · ทั้งสองไม่ใช่ §7.2) — เส้นอื่นรับ `--target production` ผ่าน argparse
+เปิดโดย ADR-0015 Amendment 7 / INF-55 — คำสั่งอยู่ที่ `scripts/admins/README.md` · lane `order_ops` เปิดโดย ADR-0015 Amendment 12 / SCR-08 — คำสั่งอยู่ที่ `scripts/orders/README.md` · ทั้งสามไม่ใช่ §7.2) — เส้นอื่นรับ `--target production` ผ่าน argparse
 ได้เหมือนเดิม แต่ถูกปฏิเสธทันทีที่ `run()` เรียก `production_gate()` เพราะชื่อเส้นไม่อยู่
 ใน `PRODUCTION_LANES` เปิดเส้นถัดไป = เพิ่มชื่อเข้าเซตนั้นบรรทัดเดียว **พร้อม AC ของ
-ตัวเอง** (`order_ops` → `SCR-08` · `reference`/`sold` → เปิดทีละเส้น
+ตัวเอง** (`reference`/`sold` → เปิดทีละเส้น
 เมื่อมี AC)
 
 **ด่าน 8 ข้อ (บังคับทั้ง dry-run และ commit เว้นที่ระบุ commit เท่านั้น):**

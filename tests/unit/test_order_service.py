@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sqlalchemy.exc import IntegrityError
 
+from app.core.config import settings
 from app.core.exceptions import (
     BuyerHasLiveOrder,
     BuyerIsSeller,
@@ -249,6 +250,7 @@ async def test_the_seller_cannot_create_an_order_for_their_own_listing(
             reservation.id,
             buyer_user_id=seller.user_id,
             shipping_address=_an_address(),
+            terms_version=settings.TERMS_VERSION,
             at=NOW,
         )
 
@@ -271,6 +273,7 @@ async def test_a_different_buyer_can_reserve_and_then_order(
         reservation.id,
         buyer_user_id=buyer.id,
         shipping_address=_an_address(),
+        terms_version=settings.TERMS_VERSION,
         at=NOW,
     )
 
@@ -395,17 +398,12 @@ async def test_a_reservation_is_not_expired_once_the_buyer_says_they_transferred
         reservation.id,
         buyer_user_id=first_buyer.id,
         shipping_address=_an_address(),
+        terms_version=settings.TERMS_VERSION,
         at=NOW,
     )
-    # ผู้ซื้อกด "แจ้งว่าโอนแล้ว"
-    await order_service.apply_order_transition(
-        db_session,
-        order.id,
-        to_status=OrderStatus.PAYMENT_REVIEW,
-        actor_user_id=first_buyer.id,
-        reason=None,
-        at=NOW,
-    )
+    # ผู้ซื้อกด "แจ้งว่าโอนแล้ว" — ผ่าน `claim_payment()` จริง (SCR-08) ไม่ใช่จัดฉากสถานะ
+    await order_service.claim_payment(db_session, order.id, first_buyer.id, at=NOW)
+    assert order.status is OrderStatus.PAYMENT_REVIEW
     # 🔴 การจองถูกพลิกเป็น converted ไปแล้วตอนสร้างออร์เดอร์ — จำลองเคสที่นาฬิกา
     # ยังเดินอยู่ด้วยการคืนสถานะ active เพื่อให้ด่าน BR-P9 เป็นสิ่งเดียวที่กันไว้
     reservation.status = ReservationStatus.active
@@ -657,6 +655,7 @@ async def _reserve_and_order(
         reservation.id,
         buyer_user_id=buyer.id,
         shipping_address=_an_address(),
+        terms_version=settings.TERMS_VERSION,
         at=at,
     )
 
@@ -1371,6 +1370,7 @@ async def test_a_reservation_that_belongs_to_someone_else_is_reported_as_not_fou
             reservation.id,
             buyer_user_id=intruder.id,
             shipping_address=_an_address(),
+            terms_version=settings.TERMS_VERSION,
             at=NOW,
         )
 
@@ -1387,6 +1387,7 @@ async def test_an_unknown_reservation_id_is_not_found(
             uuid.uuid4(),
             buyer_user_id=uuid.uuid4(),
             shipping_address=_an_address(),
+            terms_version=settings.TERMS_VERSION,
             at=NOW,
         )
 
@@ -1415,6 +1416,7 @@ async def test_a_reservation_that_ran_out_of_time_cannot_become_an_order(
             reservation.id,
             buyer_user_id=buyer.id,
             shipping_address=_an_address(),
+            terms_version=settings.TERMS_VERSION,
             at=too_late,
         )
 
@@ -1438,6 +1440,7 @@ async def test_a_reservation_cannot_be_converted_into_a_second_order(
         reservation.id,
         buyer_user_id=buyer.id,
         shipping_address=_an_address(),
+        terms_version=settings.TERMS_VERSION,
         at=NOW,
     )
 
@@ -1447,6 +1450,7 @@ async def test_a_reservation_cannot_be_converted_into_a_second_order(
             reservation.id,
             buyer_user_id=buyer.id,
             shipping_address=_an_address(),
+            terms_version=settings.TERMS_VERSION,
             at=NOW,
         )
 
@@ -1480,6 +1484,7 @@ async def test_a_second_live_order_on_the_same_poster_is_a_409_not_a_500(
         reservation.id,
         buyer_user_id=first_buyer.id,
         shipping_address=_an_address(),
+        terms_version=settings.TERMS_VERSION,
         at=NOW,
     )
 
@@ -1501,6 +1506,7 @@ async def test_a_second_live_order_on_the_same_poster_is_a_409_not_a_500(
                 queued.id,
                 buyer_user_id=second_buyer.id,
                 shipping_address=_an_address(),
+                terms_version=settings.TERMS_VERSION,
                 at=NOW,
             )
 

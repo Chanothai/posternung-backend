@@ -58,6 +58,7 @@ LABEL_BIND_NAME = {
     "order_ops": "target_label",
     "seller_ops": "target_label",
     "admin_ops": "target_label",
+    "platform_settings_ops": "target_label",
     "create_entry": "target_label",
     "make_manual_sheet": "label",
     "make_correction_sheet": "label",
@@ -97,11 +98,13 @@ def test_every_module_that_produces_a_target_label_is_in_LABEL_LANES() -> None:
     orders_dir = seed_dir.parent / "orders"
     sellers_dir = seed_dir.parent / "sellers"
     admins_dir = seed_dir.parent / "admins"
+    platform_settings_dir = seed_dir.parent / "platform_settings"
     candidates = (
         sorted(seed_dir.glob("*.py"))
         + sorted(orders_dir.glob("*.py"))
         + sorted(sellers_dir.glob("*.py"))
         + sorted(admins_dir.glob("*.py"))
+        + sorted(platform_settings_dir.glob("*.py"))
     )
 
     found = {p.stem for p in candidates if _calls_a_label_producing_function(p)}
@@ -199,10 +202,10 @@ DRIVER_ERROR_LANES = TARGET_GUARD_LANES + (
     make_split_sheet_mod,
 )
 DRIVER_ERROR_IDS = tuple(m.__name__.rsplit(".", 1)[-1] for m in DRIVER_ERROR_LANES)
-# ‹INF-47/INF-55/INF-52› 10 lane ของมติ 2 + `seller_ops` + `admin_ops` + `create_entry` (อยู่ใน TARGET_GUARD_LANES) = 13
+# ‹INF-47/INF-55/INF-52/INF-46› 10 lane ของมติ 2 + `seller_ops` + `admin_ops` + `create_entry` + `platform_settings_ops` (อยู่ใน TARGET_GUARD_LANES) = 14
 assert (
-    len(DRIVER_ERROR_LANES) == 13
-), "10 lane ของมติ 2 ของ GATE 1 + seller_ops (INF-47) + admin_ops (INF-55) + create_entry (INF-52)"
+    len(DRIVER_ERROR_LANES) == 14
+), "10 lane ของมติ 2 ของ GATE 1 + seller_ops (INF-47) + admin_ops (INF-55) + create_entry (INF-52) + platform_settings_ops (INF-46)"
 
 
 def _driver_error_handlers_in(entry: ast.AST) -> list[ast.ExceptHandler]:

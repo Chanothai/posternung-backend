@@ -293,6 +293,18 @@ class PlatformSettingMissing(AppError):
     message = "ระบบยังตั้งค่าไม่ครบ กรุณาติดต่อผู้ดูแลระบบ"
 
 
+class PaymentDestinationNotConfigured(AppError):
+    """503 ของ `GET /orders/{order_id}/payment` — ADR-0035 A11-D5
+
+    ออร์เดอร์รอชำระอยู่แต่ร้านยังไม่ตั้งบัญชีรับโอน หรือค่าที่ตั้งไว้ใช้ไม่ได้ ·
+    🔴 ข้อความห้าม echo ค่าที่เก็บไว้ · ห้ามตอบ 200 พร้อมบัญชีว่าง (BR-P11 "ค่าว่าง = ล้มเสียงดัง")
+    """
+
+    status_code = 503
+    error_code = "PAYMENT_DESTINATION_NOT_CONFIGURED"
+    message = "ยังไม่พร้อมรับชำระเงิน กรุณาติดต่อร้าน"
+
+
 class ReserveRateLimited(AppError):
     """429 ของเส้น `POST /listings/{poster_id}/reserve` — ADR-0037 **D3**
 
@@ -307,6 +319,30 @@ class ReserveRateLimited(AppError):
     status_code = 429
     error_code = "RESERVE_RATE_LIMITED"
     message = "คุณจองถี่เกินไป กรุณารอสักครู่"
+
+
+class TermsVersionMismatch(AppError):
+    """409 ของ `POST /orders` — ADR-0038 D3
+
+    ฉบับเงื่อนไขที่แอปส่งมาไม่ตรงกับ `settings.TERMS_VERSION` · ตรวจก่อนอย่างอื่น ไม่สร้างออร์เดอร์
+    การจองยังอยู่ · 🔴 ข้อความและ `details` ห้าม echo ค่าที่ client ส่งมา และห้ามบอกฉบับปัจจุบัน
+    """
+
+    status_code = 409
+    error_code = "TERMS_VERSION_MISMATCH"
+    message = "เงื่อนไขการซื้อขายมีการปรับปรุง กรุณาอัปเดตแอปก่อนสั่งซื้อ"
+
+
+class PaymentClaimRateLimited(AppError):
+    """429 ของเส้น `POST /orders/{order_id}/payment/claim` — ADR-0035 A12-D5 · ADR-0037 D3
+
+    ทรงเดียวกับ `ReserveRateLimited`: raise ผ่าน slowapi เท่านั้น (`error_message=` ตอน decorate)
+    ไม่มี call site ตรง — ขึ้นทะเบียนไว้ให้ catalog ครบ
+    """
+
+    status_code = 429
+    error_code = "PAYMENT_CLAIM_RATE_LIMITED"
+    message = "คุณกดถี่เกินไป กรุณารอสักครู่"
 
 
 class BankStatementNotChecked(AppError):

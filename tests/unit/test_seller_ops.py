@@ -162,7 +162,7 @@ async def test_seller_lane_passes_gate_door_zero_and_fails_at_actor_check(
     assert "ยังไม่เปิดสำหรับ --target production" not in str(exc.value)
 
 
-@pytest.mark.parametrize("lane", ["order_ops", "reference"])
+@pytest.mark.parametrize("lane", ["reference"])
 async def test_lanes_outside_the_closed_set_are_still_rejected_at_door_zero(
     db_session: AsyncSession, lane: str
 ) -> None:

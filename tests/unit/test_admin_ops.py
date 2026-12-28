@@ -183,7 +183,7 @@ async def test_admin_lane_passes_gate_door_zero_and_fails_at_actor_check(
     assert "ไม่พบบัญชี" in str(exc.value)
 
 
-@pytest.mark.parametrize("lane", ["order_ops", "reference", "users"])
+@pytest.mark.parametrize("lane", ["reference", "users"])
 async def test_lanes_outside_the_closed_set_are_still_rejected_at_door_zero(
     db_session: AsyncSession, lane: str
 ) -> None:

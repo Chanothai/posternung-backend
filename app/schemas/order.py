@@ -69,6 +69,8 @@ class ShippingAddressInput(BaseModel):
 class OrderCreateRequest(BaseModel):
     reservation_id: uuid.UUID
     shipping_address: ShippingAddressInput
+    # ADR-0038 D3 — ฉบับของเนื้อความที่ผู้ซื้อกดยอมรับ · เวลายอมรับเป็นของ server (client ไม่ส่ง)
+    terms_version: str = Field(min_length=1, max_length=32)
 
 
 class OrderResponse(BaseModel):

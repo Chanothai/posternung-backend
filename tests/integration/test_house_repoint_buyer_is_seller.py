@@ -16,6 +16,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core import security
 from app.core.exceptions import BuyerIsSeller
 from app.models.enums import OAuthProvider
@@ -110,6 +111,7 @@ async def test_after_repoint_the_seller_cannot_buy_house_posters_but_the_owner_c
             reservation.id,
             buyer_user_id=seller_user.id,
             shipping_address=_an_address(),
+            terms_version=settings.TERMS_VERSION,
             at=NOW,
         )
 
@@ -122,6 +124,7 @@ async def test_after_repoint_the_seller_cannot_buy_house_posters_but_the_owner_c
         owner_reservation.id,
         buyer_user_id=owner.id,
         shipping_address=_an_address(),
+        terms_version=settings.TERMS_VERSION,
         at=NOW,
     )
     assert order.buyer_id == owner.id

@@ -29,7 +29,12 @@ class PlatformSetting(Base, TimestampMixin):
     | `reservation_ttl_minutes` | ADR-0030 D3 — "ค่านี้ต้องเป็น config ตัวเดียว ไม่ hardcode" |
     | `inspection_period_days` | ADR-0020 **A4-D1** — ข้อกำหนดของเจ้าของ 2026-08-22 |
     | `ship_by_business_days` | BR-P3 |
-    | `platform_promptpay_id` | ADR-0029 D1 |
+    | `bank_transfer` | ADR-0035 A11-D1 — ว่าง หรือ JSON ครบ 4 คีย์ (บัญชีรับโอน) · เขียนได้ทางเดียวคือ lane `bank_transfer` ของ operator |
+
+    🔴 **`bank_transfer` ห้ามมีเลขจริงใน repo เด็ดขาด** (BR-P11 · repo เป็น public) — migration ใส่ `""` เท่านั้น
+    · คีย์เดิม `platform_promptpay_id` (ADR-0029 D1) ถูก**ลบ**แล้วโดย revision ของ INF-46 (A11-D2) —
+    ค่าเดียวไม่ครบชุด = สถานะ "ครึ่งเดียว" ที่ A11-D1 ตั้งใจไม่ให้มี · รูปของค่าอยู่ที่ `app/core/bank_transfer.py`
+    ที่เดียว (ห้ามเขียนตัวตรวจซ้ำ)
 
     🔴 **ค่าที่ใช้จริงกับธุรกรรมหนึ่ง ๆ ต้องถูก snapshot ลงแถวนั้น** —
     `orders.commission_rate_bps` และ `orders.auto_confirm_due_at` ไม่ได้อ่านจากที่นี่สด ๆ

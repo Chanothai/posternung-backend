@@ -524,6 +524,12 @@ must be marked IMMUTABLE`) ⇒ **ตัวบังคับอยู่ที�
 (`ADR-0030` D3 = 60) · `max_active_reservations_per_user` (`ADR-0033` **OD-3** — เข้ามาด้วย
 data migration ไม่ใช่ schema migration)
 
+🔴 **`bank_transfer`** (`ADR-0035` A11-D1/D2 · INF-46 · revision `6cdc6e4b373d`) — บัญชีรับโอนเข้า
+**คีย์เดียว** แทน `platform_promptpay_id` ที่ถูกลบ (upgrade ไม่ยกค่าเก่าข้าม) · `value` เป็น `''`
+(ยังไม่ตั้ง) หรือ JSON canonical สี่คีย์ `bank_name` · `account_name` · `account_no` · `promptpay_id`
+(`null` ได้) — **รูปอื่นนับว่าใช้ไม่ได้** · ตัวตรวจอยู่ที่ `app/core/bank_transfer.py` ที่เดียว ·
+ผู้เขียนเดียวคือ lane `scripts/platform_settings/` (เขียนแค่ `value` + `updated_by`) · **ห้ามมีเลขบัญชีจริงใน repo**
+
 🔴 **`value` เป็น TEXT ทุกคีย์โดยตั้งใจ** — ตารางนี้เป็น key/value ทั่วไป ⇒ **ผู้อ่านต้อง
 แปลงชนิดเองและต้องล้มเสียงดังถ้าค่าผิดรูป** ห้าม `int(value)` เปล่า ๆ แล้วปล่อยให้
 `ValueError` หลุดขึ้นไปเป็น 500
