@@ -30,10 +30,10 @@ app/services/poster_service.py     ← ประตูของเครื่�
   🔴 **แต่เส้น `PAYMENT_REVIEW → CANCELLED` (ปฏิเสธสลิป) ฉายไปเครื่อง listing แล้ว**
   ตั้งแต่ INF-41 สไลซ์ B — `reject_payment()` เป็นคน**เรียก
   `apply_listing_transition()` เองต่อท้าย** `apply_order_transition()` (ADR-0033
-  Amendment 2 A2-D1 ข้อ 3) ไม่ใช่ผลข้างเคียงในตัวประตู · ขา `CANCELLED` อื่น
-  (`AWAITING_PAYMENT → CANCELLED` · `AWAITING_SHIPMENT → CANCELLED`) **ยังไม่มี
-  ผู้เรียกเลย** — คนที่เพิ่มผู้เรียกของเส้นเหล่านั้นต้องตัดสินใจเองว่า listing ควร
-  ได้ผลข้างเคียงแบบไหน (คนละบริบทกัน: หมดเวลาจองเทียบกับปฏิเสธสลิปหลังจ่ายแล้ว)
+  Amendment 2 A2-D1 ข้อ 3) ไม่ใช่ผลข้างเคียงในตัวประตู · `AWAITING_PAYMENT → CANCELLED`
+  มีผู้เรียกเดียวคือ `cancel_unpaid_order()` (INF-62 · ADR-0033 Amendment 4) ซึ่งคืน listing
+  เองแบบเดียวกัน · `AWAITING_SHIPMENT → CANCELLED` **ยังไม่มีผู้เรียกเลย** — คนที่เพิ่ม
+  ผู้เรียกต้องตัดสินใจเองว่า listing ควรได้ผลข้างเคียงแบบไหน
 * **`ship_by_due_at` ยังไม่คำนวณ** (AC-7 · ADR-0032 — `app/core/business_days.py`
   ยังไม่มี) ปล่อยเป็น `NULL` · 🔴 **`auto_confirm_due_at` คำนวณแล้ว** ตั้งแต่
   INF-41 สไลซ์ A — `ship_order()` เขียนค่านี้ตอนเข้า `SHIPPED` (ADR-0032 D9: วัน
@@ -54,6 +54,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from enum import StrEnum
 from typing import NamedTuple
 
 from sqlalchemy import func, or_, select
@@ -122,6 +123,10 @@ SETTING_INSPECTION_PERIOD_DAYS = "inspection_period_days"
 _CLAIMED_PAYMENT_STATUSES = (PaymentStatus.CLAIMED, PaymentStatus.VERIFIED)
 
 _MONEY = Decimal("0.01")
+
+# `cancellation_reason` ของใบที่ระบบยกเลิกเพราะไม่ชำระ — ถ้อยคำที่เจ้าของอนุมัติ ตรงตัวทุกอักษร
+# (ADR-0035 A13-D2) · แก้ถ้อยคำ = ต้องมีมติใหม่
+UNPAID_ORDER_CANCELLATION_REASON = "คำสั่งซื้อถูกยกเลิกเพราะเลยกำหนดชำระเงินแล้ว หากคุณโอนเงินไปแล้ว กรุณาติดต่อ LINE @frameshine"
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -974,6 +979,67 @@ async def complete_order(
 
 
 # ══════════════════════════════════════════════════════════════════════════
+# ยกเลิกออร์เดอร์ที่ไม่ชำระ — INF-62 (ADR-0033 Amendment 4 · ADR-0034 Amendment 2)
+# ══════════════════════════════════════════════════════════════════════════
+
+
+class UnpaidCancelOutcome(StrEnum):
+    CANCELLED = "cancelled"
+    NOT_DUE = "not_due"  # ไม่ใช่ `AWAITING_PAYMENT` แล้ว หรือยังไม่ครบช่วงรอ
+    HAS_PAYMENT = "has_payment"  # ผิดปกติ — ต้องให้คนดู (A4-D3)
+
+
+class UnpaidCancelResult(NamedTuple):
+    outcome: UnpaidCancelOutcome
+    poster_id: uuid.UUID
+
+
+async def cancel_unpaid_order(
+    session: AsyncSession, order_id: uuid.UUID, *, at: datetime, grace: timedelta
+) -> UnpaidCancelResult:
+    """ยกเลิกออร์เดอร์ที่เลยกำหนดชำระครบช่วงรอ + คืนของขึ้นชั้น — **ไม่ `commit`**
+
+    ล็อก `posters → orders → payments` แล้วตัดสินจากค่าที่อ่านใต้ล็อกเท่านั้น (A4-D2) ·
+    เวลาตัดสินด้วย `is_payment_overdue()` โดยเลื่อนนาฬิกาเป็น `at − grace` (A2-D3) ·
+    มีแถว `payments` ใดก็ตาม = ไม่ยกเลิก (A4-D3 · BR-P9) · ไม่เขียน `reservations` และ
+    `payments` (A4-D5) · ผู้กระทำคือระบบ · ไม่เข้าเงื่อนไขคืนผลว่าไม่ได้ยกเลิก ไม่ใช่ error
+
+    `grace` เป็นศูนย์แปลว่ายกเลิกทันทีที่เลยกำหนด — การ "ปิดขั้นนี้" เมื่อ config เป็น `0`
+    เป็นหน้าที่ของผู้เรียก (`app/jobs/cancel_unpaid_orders.py`)
+    """
+    poster, order = await lock_poster_then_order(session, order_id)
+
+    due_at = (
+        None
+        if order.reservation_id is None
+        else await reservation_repository.get_expires_at(session, order.reservation_id)
+    )
+    if not is_payment_overdue(order.status, due_at, at - grace):
+        return UnpaidCancelResult(UnpaidCancelOutcome.NOT_DUE, poster.id)
+
+    if await payment_repository.list_for_order(session, order_id, for_update=True):
+        return UnpaidCancelResult(UnpaidCancelOutcome.HAS_PAYMENT, poster.id)
+
+    await apply_order_transition(
+        session,
+        order_id,
+        to_status=OrderStatus.CANCELLED,
+        actor_user_id=None,
+        reason=UNPAID_ORDER_CANCELLATION_REASON,
+        at=at,
+    )
+    await poster_service.apply_listing_transition(
+        session,
+        poster.id,
+        to_status=PosterStatus.available,
+        actor_user_id=None,
+        reason="unpaid order cancelled",
+        at=at,
+    )
+    return UnpaidCancelResult(UnpaidCancelOutcome.CANCELLED, poster.id)
+
+
+# ══════════════════════════════════════════════════════════════════════════
 # อ่านอย่างเดียว — `GET /orders` (SCR-09 · ADR-0035 Amendment 7)
 # ══════════════════════════════════════════════════════════════════════════
 
@@ -993,7 +1059,8 @@ def is_payment_overdue(
 
     ขอบ `<=` ตรงกับ `create_order()` (`reservation.expires_at <= at` = หมดแล้ว) · ไม่มี `due_at`
     (ออร์เดอร์ไม่มีการจอง) = ไม่เลยกำหนด · ผู้ใช้: `list_my_orders()` ·
-    `shows_payment_destination()` · ห้ามเขียนเงื่อนไขเวลาชุดที่สองที่ไหน
+    `shows_payment_destination()` · `cancel_unpaid_order()` กับตัวรันของมัน (ส่ง `at − ช่วงรอ`)
+    · ห้ามเขียนเงื่อนไขเวลาชุดที่สองที่ไหน
     """
     return (
         status == OrderStatus.AWAITING_PAYMENT and due_at is not None and due_at <= at
@@ -1037,7 +1104,7 @@ async def list_my_orders(
 
     🔴 **อ่านอย่างเดียวโดยเด็ดขาด** — ไม่ล็อก · ไม่เรียก `release_due_reservations()` ·
     ไม่เขียนสถานะใด ๆ · "หมดเวลาชำระ" เป็นค่าคำนวณ `is_payment_overdue` ตอนตอบเท่านั้น
-    (ออร์เดอร์ยังไม่ถูกยกเลิกและของยังไม่ถูกปล่อย — BL-193) · `at` มาจากนาฬิกา server
+    (การยกเลิกและปล่อยของเป็นงานของ `cancel_unpaid_order()` หลังช่วงรอ) · `at` มาจากนาฬิกา server
     ของผู้เรียก ไม่ใช่ของ client (security-baseline §4)
     """
     rows, total = await order_repository.list_for_buyer(

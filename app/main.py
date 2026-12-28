@@ -47,14 +47,19 @@ def _make_job_logs_visible() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """แค่เริ่มและหยุดตัวปล่อยการจองที่หมดเวลา (ADR-0034 A1-D2) — ตัวงานอยู่ที่
+    """แค่เริ่มและหยุดตัวรันเบื้องหลัง: ปล่อยการจองที่หมดเวลา + ยกเลิกออร์เดอร์ที่ไม่ชำระ
+    (ADR-0034 A1-D2 · A2) — ตัวงานอยู่ที่
     `app/jobs/` · เริ่มเป็น task ไม่ await ⇒ ไม่ถ่วงการเริ่มรับ request"""
     task: asyncio.Task[None] | None = None
     interval = settings.RESERVATION_RELEASE_INTERVAL_SECONDS
     if interval > 0:
         _make_job_logs_visible()
         task = asyncio.create_task(
-            run_release_loop(async_session_maker, interval_seconds=interval)
+            run_release_loop(
+                async_session_maker,
+                interval_seconds=interval,
+                cancel_grace_minutes=settings.UNPAID_ORDER_CANCEL_GRACE_MINUTES,
+            )
         )
     try:
         yield

@@ -63,6 +63,15 @@ async def get_by_id(
     )
 
 
+async def get_expires_at(
+    session: AsyncSession, reservation_id: uuid.UUID
+) -> datetime | None:
+    """`expires_at` จาก DB ตรง ๆ (เลือกเป็นคอลัมน์ ⇒ ไม่มีค่าเก่าจาก identity map) — ไม่ล็อกเอง"""
+    return await session.scalar(
+        select(Reservation.expires_at).where(Reservation.id == reservation_id)
+    )
+
+
 async def list_poster_ids_with_active_reservation(
     session: AsyncSession,
 ) -> Sequence[uuid.UUID]:
