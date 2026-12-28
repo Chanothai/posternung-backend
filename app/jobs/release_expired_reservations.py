@@ -1,6 +1,7 @@
 """ปล่อยการจองที่หมดเวลา — เรือนที่ 1 ของ ADR-0034 (**Amendment 1** · INF-61)
 
-ไฟล์นี้ถือ "งานหนึ่งรอบ" กับ "ลูป" **ไม่รู้จัก FastAPI** (ไม่ import · ไม่พึ่ง `request` /
+ไฟล์นี้ถือ "งานหนึ่งรอบ" ของการปล่อยการจอง กับ "ลูป" ซึ่งมีขั้นที่สองคือยกเลิกออร์เดอร์ที่ไม่ชำระ
+(`cancel_unpaid_orders.py` · ADR-0034 A2) **ไม่รู้จัก FastAPI** (ไม่ import · ไม่พึ่ง `request` /
 `app.state`) ⇒ วันที่มี worker container ให้เรียก `run_release_loop()` ตัวเดียวกันจาก
 entrypoint ของ container นั้นได้โดยไม่แก้ที่นี่ (A1-D2) · ทิศ: `jobs → services →
 repositories → models`
@@ -25,6 +26,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.jobs.cancel_unpaid_orders import cancel_unpaid_once
 from app.repositories import poster_repository, reservation_repository
 from app.services import order_service
 
@@ -96,9 +98,15 @@ async def release_expired_once(
 
 
 async def run_release_loop(
-    session_factory: SessionFactory, *, interval_seconds: float
+    session_factory: SessionFactory,
+    *,
+    interval_seconds: float,
+    cancel_grace_minutes: int = 0,
 ) -> None:
     """วนทำงานทีละรอบทุก `interval_seconds` จนถูก cancel
+
+    หนึ่งรอบมีสองขั้นที่ใช้ `at` ตัวเดียวกันและ **ล้มแยกกัน** (ADR-0034 A2-D1):
+    ปล่อยการจองที่หมดเวลา → ยกเลิกออร์เดอร์ที่ไม่ชำระ (`cancel_grace_minutes` = `0` คือปิด)
 
     รอบที่ล้มทั้งรอบ (เช่น DB หลุดตอนอ่านใบงาน) ถูกจับ ลง log แล้ววนต่อ — ไม่กระทบ API ·
     ยอมรับว่าถ้าลูปค้างเฉย ๆ ไม่มีอะไรแจ้ง (ADR-0034 A1-D1)
@@ -106,9 +114,27 @@ async def run_release_loop(
     logger.info(
         "reservation release loop started interval_seconds=%s", interval_seconds
     )
+    if cancel_grace_minutes > 0:
+        logger.info(
+            "unpaid order cancel step enabled grace_minutes=%s", cancel_grace_minutes
+        )
+    reported: set[uuid.UUID] = set()
     while True:
+        at = datetime.now(UTC)
         try:
-            await release_expired_once(session_factory, at=datetime.now(UTC))
+            await release_expired_once(session_factory, at=at)
         except Exception as exc:
             logger.error("release round failed error_class=%s", type(exc).__name__)
+        if cancel_grace_minutes > 0:
+            try:
+                await cancel_unpaid_once(
+                    session_factory,
+                    at=at,
+                    grace_minutes=cancel_grace_minutes,
+                    reported=reported,
+                )
+            except Exception as exc:
+                logger.error(
+                    "unpaid cancel round failed error_class=%s", type(exc).__name__
+                )
         await asyncio.sleep(interval_seconds)

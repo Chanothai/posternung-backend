@@ -32,6 +32,9 @@ services:
       # ตัวปล่อยการจองที่หมดเวลา (ADR-0034 A1-D3 · INF-61) — ค่าเริ่ม 60 วินาที · ปิด: ตั้ง 0
       # ใน .env.production (deploy.sh ใช้ `--env-file .env.production` ขยายค่านี้)
       RESERVATION_RELEASE_INTERVAL_SECONDS: ${RESERVATION_RELEASE_INTERVAL_SECONDS:-60}
+      # ยกเลิกออร์เดอร์ที่ไม่ชำระ (ADR-0034 A2-D2 · INF-62) — ช่วงรอ 60 นาทีหลังกำหนดชำระ
+      # ปิด: ตั้ง UNPAID_ORDER_CANCEL_GRACE_MINUTES=0 ใน .env.production · 🔴 ยกเลิกแล้วย้อนไม่ได้
+      UNPAID_ORDER_CANCEL_GRACE_MINUTES: ${UNPAID_ORDER_CANCEL_GRACE_MINUTES:-60}
       OPS_AUDIT_DIR: /app/var/ops/audit
       OPS_BACKUP_DIR: /app/var/ops/backups
       OPS_TOTP_SECRET_PATH: /run/secrets/ops-totp
